@@ -57,11 +57,12 @@ jobs:
       - name: Wait for required checks and merge the release
         if: steps.changes.outputs.has_changes == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.PERSONAL_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_URL: ${{ steps.release.outputs.pr_url }}
           HEAD_SHA: ${{ steps.release.outputs.head_sha }}
         run: |
+          test -n "$GH_TOKEN" || { echo "PERSONAL_TOKEN is required to merge the release." >&2; exit 1; }
           # The trusted develop-to-main PR runs its required workflows through
           # pull_request_target. Check the exact release commit so this job
           # observes the same contexts enforced by main branch protection.
