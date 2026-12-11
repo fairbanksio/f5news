@@ -902,6 +902,7 @@ const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
 const PBS_POLITICS_FEED = "https://www.pbs.org/newshour/feeds/rss/politics";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
+const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"]]);
@@ -939,10 +940,19 @@ const cnnArticlePath = (value) => {
   return url.pathname.replace(/(?:\/index\.html)?\/?$/, "");
 };
 
+const axiosArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["axios.com", "www.axios.com"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
   { url: PBS_POLITICS_FEED, articlePath: pbsArticlePath, imageHost: "d3i6fh83elv35t.cloudfront.net" },
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
+  { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
 ];
 
 const hillEnclosureImage = (item) => {
