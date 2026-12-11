@@ -277,6 +277,38 @@ describe.each([
   });
 });
 
+describe('Techdirt cover fallback', () => {
+  const techdirtPost = { ...post, domain: 'techdirt.com', url: 'https://www.techdirt.com/story' };
+
+  test.each([
+    null,
+    'https://external-preview.redd.it/photo.jpg?width=140',
+    'https://www.techdirt.com/wp-content/themes/techdirt/assets/images/td-rect-logo-white.png',
+  ])('renders the local wordmark without loading a placeholder image: %s', thumbnail => {
+    render(<PostCard post={{ ...techdirtPost, thumbnail }} elId={0} />);
+    const cover = screen.getByRole('img', { name: 'Techdirt' });
+    expect(cover).toHaveTextContent('Techdirt');
+    expect(cover).not.toHaveAttribute('src');
+  });
+
+  test('keeps a usable article photo and falls back for small decoded images', () => {
+    const { rerender } = render(<PostCard post={techdirtPost} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 1200, configurable: true }, naturalHeight: { value: 800, configurable: true } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', post.thumbnail);
+
+    Object.defineProperty(image, 'naturalWidth', { value: 140, configurable: true });
+    fireEvent.load(image);
+    expect(screen.getByRole('img', { name: 'Techdirt' })).toBeInTheDocument();
+
+    rerender(<PostCard post={{ ...techdirtPost, thumbnail: 'https://cdn.example.com/new.jpg' }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'https://cdn.example.com/new.jpg');
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.getByRole('img', { name: 'Techdirt' })).toBeInTheDocument();
+  });
+});
+
 test('uses the AP News cover for missing, broken, and low-resolution article images', () => {
   const apPost = { ...post, domain: 'apnews.com', url: 'https://www.apnews.com/article/story' };
   const fallback = 'https://dims.apnews.com/dims4/default/d3e73ae/2147483647/strip/false/crop/1281x854+0+0/resize/1200x800!/quality/90/?url=https%3A%2F%2Fassets.apnews.com%2F0c%2F94%2Fcbc970464ba8bfbc6042dd7cdd78%2Fthe-ap-default-image-2026.png';
