@@ -892,6 +892,7 @@ const NYT_FEED_TTL_MS = 5 * 60_000;
 const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
 const PBS_POLITICS_FEED = "https://www.pbs.org/newshour/feeds/rss/politics";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
+const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"]]);
@@ -920,6 +921,20 @@ const hillArticlePath = (value) => {
       !/^\/(?:[a-z0-9-]+\/)+\d+-[a-z0-9-]+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
+
+const cnnArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["cnn.com", "www.cnn.com", "edition.cnn.com"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{4}\/\d{2}\/\d{2}\/(?:[a-z0-9-]+\/)+[a-z0-9-]+(?:\/index\.html)?\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/(?:\/index\.html)?\/?$/, "");
+};
+
+const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: PBS_POLITICS_FEED, articlePath: pbsArticlePath, imageHost: "d3i6fh83elv35t.cloudfront.net" },
+  { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com" },
+  { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
+];
 
 const hillEnclosureImage = (item) => {
   for (const [tag] of item.matchAll(/<enclosure\b[^>]*>/gi)) {
@@ -952,7 +967,7 @@ const publisherFeedImages = (xml, articlePath, imageHost) => {
       if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);
       selectedWidth = Number(width);
-      if (articlePath !== pbsArticlePath) break;
+      if (articlePath === nytArticlePath) break;
     }
   }
   return images;
@@ -965,7 +980,7 @@ const fetchPublisherFeed = async (url, articlePath, imageHost, fetchImpl, resolv
     const response = await fetchImpl(url, {
       headers: {
         Accept: "application/rss+xml, application/xml, text/xml",
-        ...(url === HILL_PARTNER_FEED ? { "User-Agent": F5_USER_AGENT } : {}),
+        ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
     });
@@ -1032,14 +1047,14 @@ const imageSource = async (data, options = {}) => {
 
   // Scheduled repairs measure image dimensions before saving the cover.
   if (options.publisherOnly && options.takePublisherRequest) {
-    const hillArticle = hillArticlePath(articleUrl);
-    const pbsArticle = pbsArticlePath(articleUrl);
-    if (hillArticle || pbsArticle) {
-      const images = await cachedPublisherFeed(hillArticle ? HILL_PARTNER_FEED : PBS_POLITICS_FEED,
-        hillArticle ? hillArticlePath : pbsArticlePath, hillArticle ? "thehill.com" : "d3i6fh83elv35t.cloudfront.net",
+    for (const { url, articlePath, imageHost } of SCHEDULED_PUBLISHER_FEEDS) {
+      const article = articlePath(articleUrl);
+      if (!article) continue;
+      const images = await cachedPublisherFeed(url, articlePath, imageHost,
         SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
-      const image = images?.get(hillArticle || pbsArticle);
+      const image = images?.get(article);
       if (image) return image;
+      break;
     }
   }
 
