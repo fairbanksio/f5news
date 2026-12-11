@@ -61,3 +61,29 @@ test("an unmatched CNN feed falls back to the article within the same request bu
   assert.equal(remaining, 0);
   assert.deepEqual(requests, [feed, article]);
 });
+
+test("CNN RSS misses advertise HTTP/1.1 for CNN article requests within the same budget", async () => {
+  const requests = [];
+  const redirected = "https://cnn.com.publisher.example/story";
+  let remaining = 3;
+  const image = await imageSource({ url: article }, {
+    ...scheduled,
+    takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
+    fetchImpl: async (url, request) => {
+      const agent = request.agent(new URL(url));
+      assert.equal(typeof agent.options.lookup, "function");
+      requests.push([url, agent.options.ALPNProtocols]);
+      if (url === feed) return response(item(secondArticle, content(cover, 960)));
+      if (url === article) return { ok: false, status: 302, headers: headers({ location: redirected }) };
+      return {
+        ok: true, status: 200, headers: headers({ "content-type": "text/html" }),
+        body: Readable.from([`<meta property="og:image" content="${alternate}">`]),
+      };
+    },
+  });
+  assert.equal(image, alternate);
+  assert.deepEqual(requests, [
+    [feed, undefined], [article, ["http/1.1"]], [redirected, undefined],
+  ]);
+  assert.equal(remaining, 0);
+});
