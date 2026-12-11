@@ -1,6 +1,7 @@
 import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
+import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import {
   Badge,
   Box,
@@ -56,7 +57,7 @@ const getPublisherFallback = post => {
   if (hostname === 'axios.com' || hostname.endsWith('.axios.com')) return { src: axiosLogoSrc, label: 'Axios' };
   if (hostname === 'reuters.com' || hostname.endsWith('.reuters.com')) return { src: reutersLogoSrc, label: 'Reuters' };
   if (isTechdirtHost(hostname)) {
-    return { label: 'Techdirt', minArticleWidth: 321, isPlaceholder: isTechdirtPlaceholder };
+    return { src: techdirtLogoSrc, label: 'Techdirt', minArticleWidth: 321, isPlaceholder: isTechdirtPlaceholder };
   }
   if (hostname === 'apnews.com' || hostname.endsWith('.apnews.com')) {
     return { src: apNewsCoverSrc, label: 'AP News', minArticleWidth: 321, isLogo: false };
@@ -68,24 +69,13 @@ const PostThumbnail = ({ post, height }) => {
   const publisherFallback = getPublisherFallback(post);
   const thumbnail = getThumbnailSrc(post.thumbnail);
   const articleSource = thumbnail && !publisherFallback?.isPlaceholder?.(thumbnail) ? thumbnail : null;
-  const fallbackSource = publisherFallback?.src ?? publisherFallback;
-  const sources = [...new Set([articleSource, fallbackSource, placeholderSrc].filter(Boolean))];
+  const sources = [...new Set([articleSource, publisherFallback?.src, placeholderSrc].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
   const source = sources[sourceIndex];
-  const isPublisherFallback = source === fallbackSource;
+  const isPublisherFallback = source === publisherFallback?.src;
   const isLogo = isPublisherFallback && publisherFallback.isLogo !== false;
   const minArticleWidth = publisherFallback?.minArticleWidth ?? 128;
   const advanceSource = () => setSourceIndex(Math.min(sourceIndex + 1, sources.length - 1));
-
-  if (isPublisherFallback && !publisherFallback.src) {
-    return (
-      <Center role='img' aria-label={publisherFallback.label} w='100%' h={height} bg='gray.900' color='white'>
-        <Text aria-hidden='true' fontWeight='bold' fontSize='2xl'>
-          {publisherFallback.label}
-        </Text>
-      </Center>
-    );
-  }
 
   return (
     <Image
