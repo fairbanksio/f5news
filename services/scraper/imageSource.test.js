@@ -65,6 +65,42 @@ test("extractMetaImage prefers og:image and resolves relative URLs", () => {
   );
 });
 
+test("one publisher page fetch can select a larger article image from structured metadata", async () => {
+  const article = "https://publisher.example/story";
+  const requests = [];
+  const image = await fetchArticleImage(article, {
+    publisherOnly: true,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchImpl: async (url) => {
+      requests.push(url);
+      return {
+        ok: true, status: 200, headers: createHeaders({ "content-type": "text/html" }),
+        body: Readable.from([`
+          <meta property="og:image" content="/share.jpg">
+          <meta property="og:image:width" content="320">
+          <meta property="og:image" content="/other.jpg?width=480">
+          <meta property="og:image:width" content="1200">
+          <script type="application/ld+json">
+            {"@type":"NewsArticle","image":{"url":"/hero.jpg","width":1024}}
+          </script>
+        `]),
+      };
+    },
+  });
+  assert.equal(image, "https://publisher.example/hero.jpg");
+  assert.deepEqual(requests, [article]);
+});
+
+test("publisher-only ranking skips Reddit candidates before choosing a cover", () => {
+  const html = `
+    <meta property="og:image" content="https://preview.redd.it/image.jpg?width=1600">
+    <meta property="og:image" content="/story.jpg">
+    <meta name="twitter:image" content="/small.jpg?width=140">
+  `;
+  assert.equal(extractMetaImage(html, "https://publisher.example/story", { publisherOnly: true }),
+    "https://publisher.example/story.jpg");
+});
+
 test("extractMetaImage decodes HTML entities in image URLs", () => {
   const html = `
     <meta property="og:image" content="https://cdn.example.com/story.jpg?x=1&amp;y=2&#x2f;3&#47;4&unknown;">
