@@ -285,6 +285,41 @@ test("fetchArticleImage sends browser-like navigation headers", async () => {
   assert.match(requestHeaders.Accept, /application\/xml;q=0\.9/);
 });
 
+test("fetchArticleImage uses the Guardian user agent only for Guardian hosts on each hop", async () => {
+  const targets = [
+    "https://theguardian.com/story",
+    "https://www.theguardian.com/story",
+    "https://theguardian.com.publisher.example/story",
+  ];
+  const requests = [];
+  let budget = targets.length;
+  const image = await fetchArticleImage(targets[0], {
+    publisherOnly: true,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    takePublisherRequest: () => budget > 0 && Boolean(budget--),
+    fetchImpl: async (url, { headers }) => {
+      const redirect = targets[requests.length + 1];
+      requests.push([url, headers["User-Agent"]]);
+      if (redirect) return { status: 302, headers: createHeaders({ location: redirect }) };
+      return {
+        ok: true,
+        status: 200,
+        headers: createHeaders({ "content-type": "text/html" }),
+        body: Readable.from(['<meta property="og:image" content="https://publisher.example/cover.jpg">']),
+      };
+    },
+  });
+
+  assert.equal(image, "https://publisher.example/cover.jpg");
+  assert.deepEqual(requests.map(([url]) => url), targets);
+  assert.deepEqual(requests.slice(0, 2).map(([, userAgent]) => userAgent), [
+    "F5News/1.0 (+https://f5.news)",
+    "F5News/1.0 (+https://f5.news)",
+  ]);
+  assert.match(requests[2][1], /Chrome\/\d+/);
+  assert.equal(budget, 0);
+});
+
 test("fetchArticleImage retries transient publisher denials once", async () => {
   let requestCount = 0;
   let deniedBodyDestroyed = false;
