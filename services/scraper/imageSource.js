@@ -28,6 +28,8 @@ const GUARDIAN_ARTICLE_HEADERS = {
   "User-Agent": F5_USER_AGENT,
 };
 
+const CNN_ARTICLE_HOSTS = new Set(["cnn.com", "www.cnn.com", "edition.cnn.com"]);
+
 const TRANSIENT_RESPONSE_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
 
 const canRetryTransientFailure = (retryCount, maxRetries) =>
@@ -205,13 +207,20 @@ const makeSafeLookup = (resolveHostname) => {
   };
 };
 
-const makeSafeAgent = (resolveHostname) => {
+const makeSafeAgent = (resolveHostname, { cnnArticle = false } = {}) => {
   const lookup = makeSafeLookup(resolveHostname);
   const httpAgent = new http.Agent({ lookup });
   const httpsAgent = new https.Agent({ lookup });
+  let cnnAgent;
 
   return (parsedUrl) => {
-    return parsedUrl.protocol === "http:" ? httpAgent : httpsAgent;
+    if (parsedUrl.protocol === "http:") return httpAgent;
+    if (cnnArticle && CNN_ARTICLE_HOSTS.has(parsedUrl.hostname)) {
+      // CNN denied HTTP/1.1 requests that omitted ALPN during TLS negotiation.
+      cnnAgent ||= new https.Agent({ lookup, ALPNProtocols: ["http/1.1"] });
+      return cnnAgent;
+    }
+    return httpsAgent;
   };
 };
 
@@ -557,7 +566,7 @@ const fetchArticleImage = async (url, options = {}) => {
   const maxTransientRetries =
     options.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES;
   const resolveHostname = options.resolveHostname || dns.lookup;
-  const agent = makeSafeAgent(resolveHostname);
+  const agent = makeSafeAgent(resolveHostname, { cnnArticle: true });
   let nextUrl = url;
   let redirectCount = 0;
   let transientRetryCount = 0;
@@ -924,7 +933,7 @@ const hillArticlePath = (value) => {
 
 const cnnArticlePath = (value) => {
   const url = URL.parse(value);
-  if (!url || !["cnn.com", "www.cnn.com", "edition.cnn.com"].includes(url.hostname) ||
+  if (!url || !CNN_ARTICLE_HOSTS.has(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
       !/^\/\d{4}\/\d{2}\/\d{2}\/(?:[a-z0-9-]+\/)+[a-z0-9-]+(?:\/index\.html)?\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/(?:\/index\.html)?\/?$/, "");
