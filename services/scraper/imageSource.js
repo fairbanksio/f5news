@@ -22,6 +22,11 @@ const DEFAULT_ARTICLE_HEADERS = {
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
 };
 
+const GUARDIAN_ARTICLE_HEADERS = {
+  ...DEFAULT_ARTICLE_HEADERS,
+  "User-Agent": "F5News/1.0 (+https://f5.news)",
+};
+
 const TRANSIENT_RESPONSE_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
 
 const canRetryTransientFailure = (retryCount, maxRetries) =>
@@ -574,6 +579,10 @@ const fetchArticleImage = async (url, options = {}) => {
 
     if (options.takePublisherRequest && !options.takePublisherRequest()) return "";
 
+    const hostname = new URL(nextUrl).hostname;
+    const headers = ["theguardian.com", "www.theguardian.com"].includes(hostname)
+      ? GUARDIAN_ARTICLE_HEADERS : DEFAULT_ARTICLE_HEADERS;
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     let requestTimedOut = false;
@@ -582,7 +591,7 @@ const fetchArticleImage = async (url, options = {}) => {
     try {
       response = await withTimeout(
         fetchImpl(nextUrl, {
-          headers: DEFAULT_ARTICLE_HEADERS,
+          headers,
           agent,
           redirect: "manual",
           signal: controller.signal,
