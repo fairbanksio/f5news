@@ -258,6 +258,17 @@ test("scheduled verification reads all fresh feed completions and emits only saf
   assert.equal(lines[0].includes("private-marker"), false);
 });
 
+test("scheduled verification accepts cached cover repairs and enforces the request cap", async () => {
+  const options = { feeds: ["politics"], now: () => 1000, timeoutMs: 0, emit: () => {} };
+  const readEvents = async (publisherLookups) => [scheduledEvent("politics", 1001, {
+    risingNavigations: 1, publisherLookups, publisherCoversUpdated: 1,
+  })];
+  const result = await verifyScheduled({ ...options, readEvents: () => readEvents(0) });
+  assert.equal(result.feeds[0].publisherCoversUpdated, 1);
+  assert.equal(result.feeds[0].publisherLookups, 0);
+  await assert.rejects(verifyScheduled({ ...options, readEvents: () => readEvents(4) }), /politics/);
+});
+
 test("scheduled verification ignores stale or manual runs and polls to a fresh schedule", async () => {
   let clock = 1000;
   let reads = 0;
