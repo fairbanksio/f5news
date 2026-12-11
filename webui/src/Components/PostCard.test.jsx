@@ -2,6 +2,7 @@ import React from 'react';
 import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
+import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import { fireEvent, screen } from '@testing-library/react';
 import { render } from '../test-utils';
 import { ModalContext } from '../Contexts/ModalContext';
@@ -274,6 +275,38 @@ describe.each([
     expect(image).toHaveAttribute('src', logo);
     rerender(<PostCard post={{ ...publisherPost, thumbnail: null }} elId={0} />);
     expect(screen.getByRole('img')).toHaveAttribute('src', logo);
+  });
+});
+
+describe('Techdirt cover fallback', () => {
+  const techdirtPost = { ...post, domain: 'techdirt.com', url: 'https://www.techdirt.com/story' };
+
+  test.each([
+    null,
+    'https://external-preview.redd.it/photo.jpg?width=140',
+    'https://www.techdirt.com/wp-content/themes/techdirt/assets/images/td-rect-logo-white.png',
+  ])('renders the Techdirt image without loading a placeholder: %s', thumbnail => {
+    render(<PostCard post={{ ...techdirtPost, thumbnail }} elId={0} />);
+    const cover = screen.getByRole('img', { name: 'Techdirt' });
+    expect(cover).toHaveAttribute('src', techdirtLogoSrc);
+    expect(window.getComputedStyle(cover).objectFit).toBe('contain');
+  });
+
+  test('keeps a usable article photo and falls back for small decoded images', () => {
+    const { rerender } = render(<PostCard post={techdirtPost} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 1200, configurable: true }, naturalHeight: { value: 800, configurable: true } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', post.thumbnail);
+
+    Object.defineProperty(image, 'naturalWidth', { value: 140, configurable: true });
+    fireEvent.load(image);
+    expect(screen.getByRole('img', { name: 'Techdirt' })).toHaveAttribute('src', techdirtLogoSrc);
+
+    rerender(<PostCard post={{ ...techdirtPost, thumbnail: 'https://cdn.example.com/new.jpg' }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'https://cdn.example.com/new.jpg');
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.getByRole('img', { name: 'Techdirt' })).toHaveAttribute('src', techdirtLogoSrc);
   });
 });
 

@@ -1,6 +1,7 @@
 import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
+import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import {
   Badge,
   Box,
@@ -37,6 +38,15 @@ const getThumbnailSrc = (thumbnail) => {
 
 const apNewsCoverSrc = 'https://dims.apnews.com/dims4/default/d3e73ae/2147483647/strip/false/crop/1281x854+0+0/resize/1200x800!/quality/90/?url=https%3A%2F%2Fassets.apnews.com%2F0c%2F94%2Fcbc970464ba8bfbc6042dd7cdd78%2Fthe-ap-default-image-2026.png';
 
+const isTechdirtHost = hostname => hostname === 'techdirt.com' || hostname.endsWith('.techdirt.com');
+
+const isTechdirtPlaceholder = thumbnail => {
+  const url = new URL(thumbnail);
+  const width = Number(url.searchParams.get('width'));
+  return (width > 0 && width <= 320) ||
+    (isTechdirtHost(url.hostname) && /\/(td-rect-logo-white|techdirt-white-square|footer-logo)\.png$/.test(url.pathname));
+};
+
 const getPublisherFallback = post => {
   let hostname;
   try {
@@ -46,6 +56,9 @@ const getPublisherFallback = post => {
   }
   if (hostname === 'axios.com' || hostname.endsWith('.axios.com')) return { src: axiosLogoSrc, label: 'Axios' };
   if (hostname === 'reuters.com' || hostname.endsWith('.reuters.com')) return { src: reutersLogoSrc, label: 'Reuters' };
+  if (isTechdirtHost(hostname)) {
+    return { src: techdirtLogoSrc, label: 'Techdirt', minArticleWidth: 321, isPlaceholder: isTechdirtPlaceholder };
+  }
   if (hostname === 'apnews.com' || hostname.endsWith('.apnews.com')) {
     return { src: apNewsCoverSrc, label: 'AP News', minArticleWidth: 321, isLogo: false };
   }
@@ -54,7 +67,9 @@ const getPublisherFallback = post => {
 
 const PostThumbnail = ({ post, height }) => {
   const publisherFallback = getPublisherFallback(post);
-  const sources = [...new Set([getThumbnailSrc(post.thumbnail), publisherFallback?.src, placeholderSrc].filter(Boolean))];
+  const thumbnail = getThumbnailSrc(post.thumbnail);
+  const articleSource = thumbnail && !publisherFallback?.isPlaceholder?.(thumbnail) ? thumbnail : null;
+  const sources = [...new Set([articleSource, publisherFallback?.src, placeholderSrc].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
   const source = sources[sourceIndex];
   const isPublisherFallback = source === publisherFallback?.src;
