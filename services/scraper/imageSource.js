@@ -280,10 +280,10 @@ const articleSchemaImages = (html) => {
       const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
       if (!types.some(type => ["Article", "NewsArticle", "BlogPosting"].includes(type))) continue;
       for (const image of Array.isArray(node.image) ? node.image : [node.image]) {
-        if (typeof image === "string") images.push(image);
+        if (typeof image === "string") images.push({ url: image });
         else if (image && typeof image === "object") {
-          if (typeof image.url === "string") images.push(image.url);
-          if (typeof image.contentUrl === "string") images.push(image.contentUrl);
+          if (typeof image.url === "string") images.push({ url: image.url, width: image.width });
+          if (typeof image.contentUrl === "string") images.push({ url: image.contentUrl, width: image.width });
         }
       }
     }
@@ -334,37 +334,53 @@ const contentImageLinks = (html, pageUrl) => {
   return images;
 };
 
-const extractMetaImage = (html, pageUrl) => {
+const declaredImageWidth = (value) => {
+  if (!/^\d+$/.test(value ?? "")) return null;
+  const width = Number(value);
+  return Number.isSafeInteger(width) && width > 0 ? width : null;
+};
+
+const extractMetaImage = (html, pageUrl, { publisherOnly = false } = {}) => {
   if (typeof html !== "string") return "";
   const boundedHtml = Buffer.from(html).subarray(0, DEFAULT_MAX_BYTES).toString("utf8");
-  const candidates = [];
-  const metaPattern = /<meta\b[^>]*>/gi;
-  let match;
-  while ((match = metaPattern.exec(boundedHtml)) !== null) {
-    const attributes = parseAttributes(match[0]);
+  const metadata = boundedHtml.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const ogImages = [];
+  const twitterImages = [];
+  const links = [];
+  let lastOgImage;
+  for (const [tag] of metadata.matchAll(/<meta\b[^>]*>/gi)) {
+    const attributes = parseAttributes(tag);
     const key = (attributes.property || attributes.name || "").toLowerCase();
-    if (["og:image", "og:image:secure_url", "twitter:image", "twitter:image:src"].includes(key) && attributes.content) {
-      candidates.push({ key, content: attributes.content });
+    if (["og:image", "og:image:url", "og:image:secure_url"].includes(key) && attributes.content) {
+      lastOgImage = { url: attributes.content };
+      ogImages.push(lastOgImage);
+    } else if (key === "og:image:width" && lastOgImage) {
+      lastOgImage.width = attributes.content;
+    } else if (["twitter:image", "twitter:image:src"].includes(key) && attributes.content) {
+      twitterImages.push({ url: attributes.content });
     }
   }
-  const preferred = [...candidates.filter(candidate => candidate.key.startsWith("og:image")),
-    ...candidates.filter(candidate => candidate.key.startsWith("twitter:image"))];
-  for (const candidate of preferred) {
-    const image = toAbsoluteImageUrl(candidate.content, pageUrl);
-    if (image) return image;
+  for (const [tag] of metadata.matchAll(/<link\b[^>]*>/gi)) {
+    const attributes = parseAttributes(tag);
+    if ((attributes.rel || "").toLowerCase().split(/\s+/).includes("image_src") && attributes.href) {
+      links.push({ url: attributes.href });
+    }
   }
-  const links = /<link\b[^>]*>/gi;
-  while ((match = links.exec(boundedHtml)) !== null) {
-    const attributes = parseAttributes(match[0]);
-    if (!(attributes.rel || "").toLowerCase().split(/\s+/).includes("image_src") || !attributes.href) continue;
-    const image = toAbsoluteImageUrl(attributes.href, pageUrl);
-    if (image) return image;
+  const allowedUrl = (url) => url && (!publisherOnly || isPublisherUrl(url));
+  const candidates = [...ogImages, ...twitterImages, ...links, ...articleSchemaImages(boundedHtml)];
+  let first;
+  let widest;
+  for (const candidate of candidates) {
+    const url = toAbsoluteImageUrl(candidate.url, pageUrl);
+    if (!allowedUrl(url)) continue;
+    const width = imageUrlWidth(url) ?? declaredImageWidth(candidate.width);
+    const image = { url, width };
+    first ||= image;
+    if (width && (!widest || width > widest.width)) widest = image;
   }
-  for (const candidate of articleSchemaImages(boundedHtml)) {
-    const image = toAbsoluteImageUrl(candidate, pageUrl);
-    if (image) return image;
-  }
-  return contentImageLinks(boundedHtml, pageUrl)[0] || "";
+  // Keep an unmeasured primary image ahead of known thumbnail-sized alternatives.
+  if (widest && (first.width !== null || widest.width > 320)) return widest.url;
+  return first?.url || contentImageLinks(boundedHtml, pageUrl).find(allowedUrl) || "";
 };
 
 const mapWithConcurrency = async (items, concurrency, mapper) => {
@@ -700,7 +716,7 @@ const fetchArticleImage = async (url, options = {}) => {
         return "";
       }
 
-      const image = extractMetaImage(html, nextUrl);
+      const image = extractMetaImage(html, nextUrl, options);
       if (!image) {
         reportArticleImageFailure(options, {
           url: nextUrl,
@@ -863,10 +879,12 @@ const isExternalLinkPost = (data) => {
 };
 
 const NYT_FEED_TTL_MS = 5 * 60_000;
-const NYT_FEED_MAX_BYTES = 256 * 1024;
+const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
+const PBS_POLITICS_FEED = "https://www.pbs.org/newshour/feeds/rss/politics";
+const PBS_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"]]);
-const nytFeedCaches = new WeakMap();
+const publisherFeedCaches = new WeakMap();
 
 const nytArticlePath = (value) => {
   const url = URL.parse(value);
@@ -876,28 +894,38 @@ const nytArticlePath = (value) => {
   return url.pathname;
 };
 
-const nytFeedImages = (xml) => {
+const pbsArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["pbs.org", "www.pbs.org"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/newshour\/politics\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
+const publisherFeedImages = (xml, articlePath, imageHost) => {
   const images = new Map();
   const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, "");
   for (const [, item] of markup.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item\s*>/gi)) {
     const link = item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
-    const article = link && nytArticlePath(decodeHtml(link));
+    const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
+    let selectedWidth = 0;
     for (const [tag] of item.matchAll(/<media:content\b[^>]*>/gi)) {
       const { url, medium, width } = parseAttributes(tag);
       const candidate = URL.parse(url);
-      if (medium !== "image" || !(Number(width) > 320) || candidate?.hostname !== "static01.nyt.com" ||
+      if (medium !== "image" || !(Number(width) > 320) || candidate?.hostname !== imageHost ||
           !isPublisherUrl(url, { httpsOnly: true })) continue;
+      if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);
-      break;
+      selectedWidth = Number(width);
+      if (articlePath !== pbsArticlePath) break;
     }
   }
   return images;
 };
 
-const fetchNytFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
+const fetchPublisherFeed = async (url, articlePath, imageHost, fetchImpl, resolveHostname, timeoutMs) => {
   const controller = new AbortController();
-  const url = `https://rss.nytimes.com/services/xml/rss/nyt/${feed}.xml`;
   const operation = async () => {
     if (!(await isSafeHttpUrl(url, { resolveHostname })) || controller.signal.aborted) return null;
     const response = await fetchImpl(url, {
@@ -906,7 +934,7 @@ const fetchNytFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
     });
     try {
       if (!response.ok || !/\b(?:rss\+xml|xml)\b/i.test(getHeader(response, "content-type"))) return null;
-      return nytFeedImages(await readResponseBody(response, NYT_FEED_MAX_BYTES));
+      return publisherFeedImages(await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES), articlePath, imageHost);
     } finally {
       await destroyResponseBody(response);
     }
@@ -918,29 +946,37 @@ const fetchNytFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
   }
 };
 
+const cachedPublisherFeed = async (url, articlePath, imageHost, ttlMs, options, timeoutMs) => {
+  const fetchImpl = normalizeFetch(options.fetchImpl || fetch);
+  if (typeof fetchImpl !== "function") return null;
+  let cache = publisherFeedCaches.get(fetchImpl);
+  if (!cache) {
+    cache = new Map();
+    publisherFeedCaches.set(fetchImpl, cache);
+  }
+  const startedAt = Date.now();
+  let entry = cache.get(url);
+  if (!entry || entry.expiresAt <= startedAt) {
+    if (options.takePublisherRequest && !options.takePublisherRequest()) return null;
+    const resolveHostname = options.resolveHostname || dns.lookup;
+    entry = { expiresAt: startedAt + ttlMs, result: fetchPublisherFeed(url, articlePath, imageHost, fetchImpl, resolveHostname, timeoutMs) };
+    cache.set(url, entry);
+  }
+  return withTimeout(entry.result, timeoutMs, () => {});
+};
+
 const fetchNytRssImage = async (article, options) => {
   const section = article.split("/")[4];
   const feed = NYT_SECTION_FEEDS.get(section) || "HomePage";
-  const fetchImpl = normalizeFetch(options.fetchImpl || fetch);
-  const resolveHostname = options.resolveHostname || dns.lookup;
   const timeoutMs = Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS);
-  if (typeof fetchImpl !== "function") return "";
   const startedAt = Date.now();
-  let cache = nytFeedCaches.get(fetchImpl);
-  if (!cache) {
-    cache = new Map();
-    nytFeedCaches.set(fetchImpl, cache);
-  }
-  let entry = cache.get(feed);
-  if (!entry || entry.expiresAt <= startedAt) {
-    entry = { expiresAt: startedAt + NYT_FEED_TTL_MS, result: fetchNytFeed(feed, fetchImpl, resolveHostname, timeoutMs) };
-    cache.set(feed, entry);
-  }
-  const images = await withTimeout(entry.result, timeoutMs, () => {});
+  const images = await cachedPublisherFeed(`https://rss.nytimes.com/services/xml/rss/nyt/${feed}.xml`,
+    nytArticlePath, "static01.nyt.com", NYT_FEED_TTL_MS, options, timeoutMs);
   const image = images?.get(article);
   const remaining = timeoutMs - (Date.now() - startedAt);
   if (!image || remaining <= 0) return "";
-  const width = await fetchImageWidth(image, { fetchImpl, resolveHostname, publisherOnly: true, httpsOnly: true, imageTimeoutMs: remaining });
+  const width = await fetchImageWidth(image, { fetchImpl: options.fetchImpl, resolveHostname: options.resolveHostname,
+    publisherOnly: true, httpsOnly: true, imageTimeoutMs: remaining });
   return width > 320 ? image : "";
 };
 
@@ -955,6 +991,15 @@ const imageSource = async (data, options = {}) => {
   const articleUrl = data.url_overridden_by_dest || data.url;
   if (!articleUrl || !isExternalLinkPost(data)) {
     return redditImage || fallback;
+  }
+
+  // Scheduled repairs measure image dimensions before saving the cover.
+  const pbsArticle = options.publisherOnly && options.takePublisherRequest && pbsArticlePath(articleUrl);
+  if (pbsArticle) {
+    const images = await cachedPublisherFeed(PBS_POLITICS_FEED, pbsArticlePath, "d3i6fh83elv35t.cloudfront.net",
+      PBS_FEED_TTL_MS, options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
+    const image = images?.get(pbsArticle);
+    if (image) return image;
   }
 
   const fetchArticleImageImpl = options.fetchArticleImageImpl || fetchArticleImage;

@@ -333,7 +333,8 @@ async function verifyScheduled({ readEvents, feeds = FEEDS, requireOneNavigation
         const { publisherLookups, publisherCoversUpdated } = terminal.record;
         if (publisherLookups !== undefined) {
           assert.ok(Number.isInteger(publisherLookups) && publisherLookups >= 0 && publisherLookups <= 3);
-          assert.ok(Number.isInteger(publisherCoversUpdated) && publisherCoversUpdated >= 0 && publisherCoversUpdated <= publisherLookups);
+          // A cached publisher response can repair a cover without a lookup.
+          assert.ok(Number.isInteger(publisherCoversUpdated) && publisherCoversUpdated >= 0 && publisherCoversUpdated <= 3);
         }
         summaries.push({ subreddit, timestamp: terminal.timestamp, ...result,
           ...(publisherLookups !== undefined ? { publisherLookups, publisherCoversUpdated } : {}),
