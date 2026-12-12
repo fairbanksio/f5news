@@ -339,7 +339,6 @@ const backfillMissingPostImages = async (
     metrics.updated = 0;
   }
   await mapWithConcurrency(posts || [], publisherRequestBudget ? 1 : IMAGE_BACKFILL_CONCURRENCY, async (post) => {
-    if (publisherRequestBudget?.remaining === 0) return;
     if (deadline && deadline - Date.now() < (publisherOnly ? PUBLISHER_BACKFILL_MIN_REMAINING_MS : 6000)) {
       if (job) job.optionalImagesDeferred = true;
       return;

@@ -1,0 +1,64 @@
+const assert = require("node:assert/strict");
+const { Readable } = require("node:stream");
+const test = require("node:test");
+const { imageSource } = require("./imageSource");
+
+const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
+const scmpFeed = "https://www.scmp.com/rss/5/feed/";
+const apStory = "https://apnews.com/article/dengue-update-91138957e88833c03ef09dc1ba7c5d7c";
+const scmpStory = "https://www.scmp.com/news/world/united-states-canada/article/3377812/senate-funding-update";
+const apImage = "https://ic-cdn.flipboard.com/apnews.com/image/_xlarge.jpeg";
+const scmpImage = "https://cdn.i-scmp.com/sites/default/files/styles/1280x720/public/cover.jpg?itok=test&v=1";
+const item = (link, images) => `<item><link>${link}</link>${images}</item>`;
+const media = (url, width) => `<media:content url="${url}" medium="image" width="${width}" />`;
+const xml = (items, namespace) => ({
+  ok: true, status: 200, headers: { get: name => name === "content-type" ? "application/rss+xml" : null },
+  body: Readable.from([`<rss xmlns:media="${namespace}"><channel>${items}</channel></rss>`]),
+});
+const scheduled = {
+  publisherOnly: true, maxTransientRetries: 0, maxRedirects: 1,
+  resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+};
+
+test("AP Health matches the exact News post and accepts only the AP image on Flipboard", async () => {
+  let remaining = 1;
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(item(apStory + "?utm_source=flipboard",
+        media(apImage, 1200) + media(apImage.replace("/apnews.com/", "/other.com/"), 2000) +
+        media("https://preview.redd.it/image.jpg", 2400)), "http://search.yahoo.com/mrss/");
+    },
+  };
+  assert.equal(await imageSource({ sub: "news", url: apStory }, options), apImage);
+  assert.equal(await imageSource({ sub: "news", url: apStory + "?ref=sample" }, options), apImage);
+  assert.equal(await imageSource({ sub: "news", url: apStory.replace("dengue-update", "other") }, options), "");
+  assert.deepEqual(requests, [apFeed]);
+
+  const articles = [];
+  assert.equal(await imageSource({ sub: "politics", url: apStory }, {
+    ...options, fetchArticleImageImpl: async url => { articles.push(url); return ""; },
+  }), "");
+  assert.deepEqual(articles, [apStory]);
+  assert.deepEqual(requests, [apFeed]);
+});
+
+test("SCMP World uses the final RSS endpoint and keeps its transformed publisher image", async () => {
+  let remaining = 1;
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
+    fetchImpl: async (url, request) => {
+      requests.push(url);
+      assert.equal(request.redirect, "manual");
+      return xml(item(scmpStory, media(scmpImage.replace("&", "&amp;"), 4095)), "http://www.rssboard.org/media-rss");
+    },
+  };
+  assert.equal(await imageSource({ sub: "politics", url: scmpStory + "/" }, options), scmpImage);
+  assert.equal(await imageSource({ sub: "politics", url: scmpStory }, options), scmpImage);
+  assert.deepEqual(requests, [scmpFeed]);
+});
