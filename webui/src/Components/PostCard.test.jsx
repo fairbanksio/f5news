@@ -2,7 +2,7 @@ import React from 'react';
 import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
-import politicoLogoSrc from '../assets/politico-logo.svg';
+import politicoCoverSrc from '../assets/politico-cover.jpg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import { fireEvent, screen } from '@testing-library/react';
@@ -240,7 +240,6 @@ test('keeps external actions safe and replaces broken thumbnails', () => {
 describe.each([
   ['Axios', 'axios.com', axiosLogoSrc],
   ['Reuters', 'reuters.com', reutersLogoSrc],
-  ['Politico', 'politico.com', politicoLogoSrc],
   ['CNN', 'cnn.com', cnnLogoSrc],
 ])('%s image fallback', (label, domain, logo) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
@@ -279,6 +278,28 @@ describe.each([
     expect(image).toHaveAttribute('src', logo);
     rerender(<PostCard post={{ ...publisherPost, thumbnail: null }} elId={0} />);
     expect(screen.getByRole('img')).toHaveAttribute('src', logo);
+  });
+});
+
+describe('Politico cover fallback', () => {
+  const politicoPost = { ...post, domain: 'politico.com', url: 'https://www.politico.com/news/story' };
+
+  test.each([null, 'https://external-preview.redd.it/example.jpg?width=140'])(
+    'uses the supplied graphic for a missing or small article cover: %s',
+    thumbnail => {
+      render(<PostCard post={{ ...politicoPost, thumbnail }} elId={0} />);
+      const image = screen.getByRole('img', { name: 'Politico' });
+      expect(image).toHaveAttribute('src', politicoCoverSrc);
+      expect(window.getComputedStyle(image).objectFit).toBe('cover');
+    },
+  );
+
+  test('prefers the article cover and shows the graphic if it fails', () => {
+    render(<PostCard post={politicoPost} elId={0} />);
+    const image = screen.getByRole('img');
+    expect(image).toHaveAttribute('src', post.thumbnail);
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', politicoCoverSrc);
   });
 });
 
