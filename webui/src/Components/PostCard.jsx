@@ -2,6 +2,7 @@ import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
+import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import {
   Badge,
   Box,
@@ -40,10 +41,14 @@ const apNewsCoverSrc = 'https://dims.apnews.com/dims4/default/d3e73ae/2147483647
 
 const isTechdirtHost = hostname => hostname === 'techdirt.com' || hostname.endsWith('.techdirt.com');
 
+const isSmallPreview = thumbnail => {
+  const width = Number(new URL(thumbnail).searchParams.get('width'));
+  return width > 0 && width <= 320;
+};
+
 const isTechdirtPlaceholder = thumbnail => {
   const url = new URL(thumbnail);
-  const width = Number(url.searchParams.get('width'));
-  return (width > 0 && width <= 320) ||
+  return isSmallPreview(thumbnail) ||
     (isTechdirtHost(url.hostname) && /\/(td-rect-logo-white|techdirt-white-square|footer-logo)\.png$/.test(url.pathname));
 };
 
@@ -56,6 +61,9 @@ const getPublisherFallback = post => {
   }
   if (hostname === 'axios.com' || hostname.endsWith('.axios.com')) return { src: axiosLogoSrc, label: 'Axios' };
   if (hostname === 'reuters.com' || hostname.endsWith('.reuters.com')) return { src: reutersLogoSrc, label: 'Reuters' };
+  if (hostname === 'cnn.com' || hostname.endsWith('.cnn.com')) {
+    return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview };
+  }
   if (isTechdirtHost(hostname)) {
     return { src: techdirtLogoSrc, label: 'Techdirt', minArticleWidth: 321, isPlaceholder: isTechdirtPlaceholder };
   }
