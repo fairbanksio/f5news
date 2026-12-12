@@ -28,6 +28,17 @@ const GUARDIAN_ARTICLE_HEADERS = {
   "User-Agent": F5_USER_AGENT,
 };
 
+const MFP_ARTICLE_HEADERS = {
+  Accept: "text/html",
+  "User-Agent": F5_USER_AGENT,
+};
+const PUBLISHER_ARTICLE_HEADERS = new Map([
+  ["theguardian.com", GUARDIAN_ARTICLE_HEADERS],
+  ["www.theguardian.com", GUARDIAN_ARTICLE_HEADERS],
+  ["mississippifreepress.org", MFP_ARTICLE_HEADERS],
+  ["www.mississippifreepress.org", MFP_ARTICLE_HEADERS],
+]);
+
 const CNN_ARTICLE_HOSTS = new Set(["cnn.com", "www.cnn.com", "edition.cnn.com"]);
 
 const TRANSIENT_RESPONSE_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
@@ -590,8 +601,7 @@ const fetchArticleImage = async (url, options = {}) => {
     if (options.takePublisherRequest && !options.takePublisherRequest()) return "";
 
     const hostname = new URL(nextUrl).hostname;
-    const headers = ["theguardian.com", "www.theguardian.com"].includes(hostname)
-      ? GUARDIAN_ARTICLE_HEADERS : DEFAULT_ARTICLE_HEADERS;
+    const headers = PUBLISHER_ARTICLE_HEADERS.get(hostname) || DEFAULT_ARTICLE_HEADERS;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -905,9 +915,12 @@ const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
 const AP_HEALTH_FEED = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
 const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
+const NYT_RSS_BASE = "https://rss.nytimes.com/services/xml/rss/nyt/";
+const LGBTQ_NATION_FEED = "https://www.lgbtqnation.com/feed/";
+const KANSAS_REFLECTOR_FEED = "https://kansasreflector.com/feed/localFeed";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
-const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"]]);
+const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["upshot", "Upshot"]]);
 const publisherFeedCaches = new WeakMap();
 
 const nytArticlePath = (value) => {
@@ -916,6 +929,27 @@ const nytArticlePath = (value) => {
       !isPublisherUrl(value, { httpsOnly: true }) ||
       !/^\/\d{4}\/\d{2}\/\d{2}\/(?:[a-z0-9-]+\/)+[a-z0-9-]+\.html$/.test(url.pathname)) return "";
   return url.pathname;
+};
+
+const nytUpshotArticlePath = (value) => {
+  const article = nytArticlePath(value);
+  return /^\/\d{4}\/\d{2}\/\d{2}\/upshot\//.test(article) ? article : "";
+};
+
+const lgbtqNationArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["lgbtqnation.com", "www.lgbtqnation.com"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{4}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
+const kansasReflectorArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || url.hostname !== "kansasreflector.com" ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
 };
 
 const pbsArticlePath = (value) => {
@@ -968,32 +1002,64 @@ const scmpWorldArticlePath = (value) => {
 
 const SCHEDULED_PUBLISHER_FEEDS = [
   { url: PBS_POLITICS_FEED, articlePath: pbsArticlePath, imageHost: "d3i6fh83elv35t.cloudfront.net" },
-  { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com" },
+  { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
   { url: AP_HEALTH_FEED, articlePath: apHealthArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
+  { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
+  { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
+  { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
 ];
 
-const hillEnclosureImage = (item) => {
+const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
   for (const [tag] of item.matchAll(/<enclosure\b[^>]*>/gi)) {
     const { url, type } = parseAttributes(tag);
     const image = URL.parse(url);
-    if (image?.hostname === "thehill.com" && image.pathname.startsWith("/wp-content/uploads/") &&
+    if (image?.hostname === imageHost && image.pathname.startsWith(enclosurePath) &&
         /^image\/(?:jpeg|png|webp)$/i.test(type) && isPublisherUrl(url, { httpsOnly: true })) return image.href;
   }
   return "";
 };
 
-const publisherFeedImages = (xml, articlePath, imageHost) => {
+const publisherFeaturedImage = (content, imageHost, path) => {
+  const html = content.match(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/)?.[1];
+  const tag = html?.match(/^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i)?.[1];
+  if (!tag) return "";
+  const { src, srcset, width } = parseAttributes(tag);
+  const candidates = [...(srcset || "").matchAll(/([^\s,]+)\s+(\d+)w\s*(?:,|$)/g)]
+    .map(([, url, size]) => ({ url, width: Number(size) }));
+  candidates.push({ url: src, width: Number(width) });
+  candidates.sort((a, b) => b.width - a.width);
+  for (const candidate of candidates) {
+    const url = URL.parse(candidate.url);
+    if (candidate.width > 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
+        isPublisherUrl(candidate.url, { httpsOnly: true })) return url.href;
+  }
+  return "";
+};
+
+const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featuredImagePath }) => {
   const images = new Map();
-  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, "");
-  for (const [, item] of markup.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item\s*>/gi)) {
+  // Keep offsets for feeds that wrap their featured image in CDATA.
+  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,
+    (block) => featuredImagePath ? " ".repeat(block.length) : "");
+  for (const match of markup.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi)) {
+    const [, item] = match;
     const link = item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if (articlePath === hillArticlePath) {
-      const image = hillEnclosureImage(item);
+    if (enclosurePath) {
+      const image = publisherEnclosureImage(item, imageHost, enclosurePath);
+      if (image) images.set(article, image);
+      continue;
+    }
+    if (featuredImagePath) {
+      const content = /<content:encoded\b[^>]*>(\s*)<\/content:encoded\s*>/di.exec(item);
+      if (!content) continue;
+      const [start, end] = content.indices[1];
+      const offset = match.indices[1][0];
+      const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath);
       if (image) images.set(article, image);
       continue;
     }
@@ -1013,20 +1079,21 @@ const publisherFeedImages = (xml, articlePath, imageHost) => {
   return images;
 };
 
-const fetchPublisherFeed = async (url, articlePath, imageHost, fetchImpl, resolveHostname, timeoutMs) => {
+const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
+  const { url } = feed;
   const controller = new AbortController();
   const operation = async () => {
     if (!(await isSafeHttpUrl(url, { resolveHostname })) || controller.signal.aborted) return null;
     const response = await fetchImpl(url, {
       headers: {
-        Accept: "application/rss+xml, application/xml, text/xml",
-        ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
+        Accept: url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
+        ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
     });
     try {
       if (!response.ok || !/\b(?:rss\+xml|xml)\b/i.test(getHeader(response, "content-type"))) return null;
-      return publisherFeedImages(await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES), articlePath, imageHost);
+      return publisherFeedImages(await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES), feed);
     } finally {
       await destroyResponseBody(response);
     }
@@ -1038,7 +1105,8 @@ const fetchPublisherFeed = async (url, articlePath, imageHost, fetchImpl, resolv
   }
 };
 
-const cachedPublisherFeed = async (url, articlePath, imageHost, ttlMs, options, timeoutMs) => {
+const cachedPublisherFeed = async (feed, ttlMs, options, timeoutMs) => {
+  const { url } = feed;
   const fetchImpl = normalizeFetch(options.fetchImpl || fetch);
   if (typeof fetchImpl !== "function") return null;
   let cache = publisherFeedCaches.get(fetchImpl);
@@ -1051,7 +1119,7 @@ const cachedPublisherFeed = async (url, articlePath, imageHost, ttlMs, options, 
   if (!entry || entry.expiresAt <= startedAt) {
     if (options.takePublisherRequest && !options.takePublisherRequest()) return null;
     const resolveHostname = options.resolveHostname || dns.lookup;
-    entry = { expiresAt: startedAt + ttlMs, result: fetchPublisherFeed(url, articlePath, imageHost, fetchImpl, resolveHostname, timeoutMs) };
+    entry = { expiresAt: startedAt + ttlMs, result: fetchPublisherFeed(feed, fetchImpl, resolveHostname, timeoutMs) };
     cache.set(url, entry);
   }
   return withTimeout(entry.result, timeoutMs, () => {});
@@ -1062,8 +1130,11 @@ const fetchNytRssImage = async (article, options) => {
   const feed = NYT_SECTION_FEEDS.get(section) || "HomePage";
   const timeoutMs = Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS);
   const startedAt = Date.now();
-  const images = await cachedPublisherFeed(`https://rss.nytimes.com/services/xml/rss/nyt/${feed}.xml`,
-    nytArticlePath, "static01.nyt.com", NYT_FEED_TTL_MS, options, timeoutMs);
+  const url = `${NYT_RSS_BASE}${feed}.xml`;
+  const articlePath = feed === "Upshot" ? nytUpshotArticlePath : nytArticlePath;
+  const ttlMs = feed === "Upshot" ? SCHEDULED_PUBLISHER_FEED_TTL_MS : NYT_FEED_TTL_MS;
+  const images = await cachedPublisherFeed({ url, articlePath, imageHost: "static01.nyt.com" },
+    ttlMs, options, timeoutMs);
   const image = images?.get(article);
   const remaining = timeoutMs - (Date.now() - startedAt);
   if (!image || remaining <= 0) return "";
@@ -1087,11 +1158,11 @@ const imageSource = async (data, options = {}) => {
 
   // Scheduled repairs measure image dimensions before saving the cover.
   if (options.publisherOnly && options.takePublisherRequest) {
-    for (const { url, articlePath, imageHost, subreddit } of SCHEDULED_PUBLISHER_FEEDS) {
-      if (subreddit && subreddit !== data.sub) continue;
-      const article = articlePath(articleUrl);
+    for (const feed of SCHEDULED_PUBLISHER_FEEDS) {
+      if (feed.subreddit && feed.subreddit !== data.sub) continue;
+      const article = feed.articlePath(articleUrl);
       if (!article) continue;
-      const images = await cachedPublisherFeed(url, articlePath, imageHost,
+      const images = await cachedPublisherFeed(feed,
         SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
       const image = images?.get(article);
       if (image) return image;

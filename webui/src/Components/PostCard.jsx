@@ -1,6 +1,7 @@
 import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
+import politicoLogoSrc from '../assets/politico-logo.svg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import {
@@ -61,6 +62,9 @@ const getPublisherFallback = post => {
   }
   if (hostname === 'axios.com' || hostname.endsWith('.axios.com')) return { src: axiosLogoSrc, label: 'Axios' };
   if (hostname === 'reuters.com' || hostname.endsWith('.reuters.com')) return { src: reutersLogoSrc, label: 'Reuters' };
+  if (hostname === 'politico.com' || hostname.endsWith('.politico.com')) {
+    return { src: politicoLogoSrc, label: 'Politico', minArticleWidth: 321, isPlaceholder: isSmallPreview };
+  }
   if (hostname === 'cnn.com' || hostname.endsWith('.cnn.com')) {
     return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview };
   }
