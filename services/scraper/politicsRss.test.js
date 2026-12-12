@@ -1,0 +1,71 @@
+const assert = require("node:assert/strict");
+const { Readable } = require("node:stream");
+const test = require("node:test");
+const { imageSource } = require("./imageSource");
+
+const nytimesUrl = "https://www.nytimes.com/2026/12/07/upshot/example.html";
+const nytimesImage = "https://static01.nyt.com/images/upshot.png";
+const lgbtqNationUrl = "https://www.lgbtqnation.com/2026/12/example/";
+const lgbtqNationImage = "https://lgbtqnation-wp.b-cdn.net/assets/cover.jpg?width=1200&height=630";
+const reflectorUrl = "https://kansasreflector.com/2026/12/11/example/";
+const reflectorImage = "https://kansasreflector.com/wp-content/uploads/2026/12/cover.jpg";
+const politicsOptions = {
+  publisherOnly: true, allowRssFallback: false, maxTransientRetries: 0, maxRedirects: 1,
+  resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+};
+const response = (contentType, body) => ({
+  ok: true, status: 200, headers: { get: name => name === "content-type" ? contentType : null },
+  body: Readable.from([body]),
+});
+
+for (const [name, url, feed, image, imageMarkup] of [
+  ["NYT Upshot", nytimesUrl, "https://rss.nytimes.com/services/xml/rss/nyt/Upshot.xml", nytimesImage,
+    `<media:content url="${nytimesImage}" medium="image" width="1000" />`],
+  ["LGBTQ Nation", lgbtqNationUrl, "https://www.lgbtqnation.com/feed/", lgbtqNationImage,
+    `<enclosure type="image/webp" url="https://lgbtqnation-wp.b-cdn.net/outside/cover.jpg" />
+     <enclosure type="image/webp" url="${lgbtqNationImage.replace("&", "&amp;")}" />`],
+  ["Kansas Reflector", reflectorUrl, "https://kansasreflector.com/feed/localFeed", reflectorImage,
+    `<content:encoded><![CDATA[<figure><img width="1024" src="${reflectorImage.replace(".jpg", "-1024.jpg")}"
+      srcset="${reflectorImage} 1059w, https://outside.example/cover.jpg 2000w" /></figure>
+      <item><link>https://kansasreflector.com/2026/12/11/forged/</link></item>]]></content:encoded>`],
+]) {
+  test(`${name} supplies an exact scheduled cover within one shared publisher lookup`, async () => {
+    let remaining = 1;
+    const requests = [];
+    const options = {
+      ...politicsOptions,
+      takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
+      fetchImpl: async (requestedUrl, request) => {
+        requests.push(requestedUrl);
+        assert.equal(requestedUrl, feed);
+        assert.equal(request.redirect, "manual");
+        if (name === "Kansas Reflector") {
+          assert.equal(request.headers["User-Agent"], "F5News/1.0 (+https://f5.news)");
+        }
+        return response("application/rss+xml", `<rss><channel><item><link>${url}</link>${imageMarkup}</item></channel></rss>`);
+      },
+    };
+    assert.equal(await imageSource({ sub: "politics", url: url + "?utm_source=test" }, options), image);
+    assert.equal(await imageSource({ sub: "politics", url }, options), image);
+    assert.equal(await imageSource({ sub: "politics", url: url.replace("example", "forged") }, options), "");
+    assert.deepEqual(requests, [feed]);
+    assert.equal(remaining, 0);
+  });
+}
+
+test("Mississippi Free Press resolves page metadata with one F5 request", async () => {
+  const url = "https://www.mississippifreepress.org/redistricting-example/";
+  const image = "https://www.mississippifreepress.org/wp-content/uploads/2026/12/redistricting.jpg";
+  let lookups = 0;
+  assert.equal(await imageSource({ sub: "politics", url }, {
+    ...politicsOptions,
+    takePublisherRequest: () => ++lookups === 1,
+    fetchImpl: async (requestedUrl, { headers }) => {
+      assert.equal(requestedUrl, url);
+      assert.deepEqual(headers, { Accept: "text/html", "User-Agent": "F5News/1.0 (+https://f5.news)" });
+      return response("text/html", `<meta property="og:image" content="${image}">
+        <meta property="og:image:width" content="2000">`);
+    },
+  }), image);
+  assert.equal(lookups, 1);
+});

@@ -2,6 +2,7 @@ import React from 'react';
 import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
+import politicoLogoSrc from '../assets/politico-logo.svg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import { fireEvent, screen } from '@testing-library/react';
@@ -239,6 +240,7 @@ test('keeps external actions safe and replaces broken thumbnails', () => {
 describe.each([
   ['Axios', 'axios.com', axiosLogoSrc],
   ['Reuters', 'reuters.com', reutersLogoSrc],
+  ['Politico', 'politico.com', politicoLogoSrc],
   ['CNN', 'cnn.com', cnnLogoSrc],
 ])('%s image fallback', (label, domain, logo) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
