@@ -3,6 +3,7 @@ import placeholderSrc from '../assets/placeholder.png?inline';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
+import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import { fireEvent, screen } from '@testing-library/react';
 import { render } from '../test-utils';
 import { ModalContext } from '../Contexts/ModalContext';
@@ -238,6 +239,7 @@ test('keeps external actions safe and replaces broken thumbnails', () => {
 describe.each([
   ['Axios', 'axios.com', axiosLogoSrc],
   ['Reuters', 'reuters.com', reutersLogoSrc],
+  ['CNN', 'cnn.com', cnnLogoSrc],
 ])('%s image fallback', (label, domain, logo) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
 
@@ -275,6 +277,36 @@ describe.each([
     expect(image).toHaveAttribute('src', logo);
     rerender(<PostCard post={{ ...publisherPost, thumbnail: null }} elId={0} />);
     expect(screen.getByRole('img')).toHaveAttribute('src', logo);
+  });
+});
+
+describe('CNN cover fallback', () => {
+  const cnnPost = { ...post, domain: 'cnn.com', url: 'https://edition.cnn.com/story' };
+
+  test.each([140, 320])('uses the supplied image for a known %i px preview', width => {
+    render(<PostCard post={{ ...cnnPost, thumbnail: `https://external-preview.redd.it/photo.jpg?width=${width}` }} elId={0} />);
+    expect(screen.getByRole('img', { name: 'CNN' })).toHaveAttribute('src', cnnLogoSrc);
+  });
+
+  test('checks decoded width and keeps a cover above 320 px', () => {
+    render(<PostCard post={cnnPost} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 321, configurable: true }, naturalHeight: { value: 180, configurable: true } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', post.thumbnail);
+
+    Object.defineProperty(image, 'naturalWidth', { value: 320, configurable: true });
+    fireEvent.load(image);
+    expect(screen.getByRole('img', { name: 'CNN' })).toHaveAttribute('src', cnnLogoSrc);
+  });
+
+  test('keeps small covers on CNN lookalike hosts', () => {
+    const otherPost = { ...cnnPost, url: 'https://cnn.com.example.org/story' };
+    render(<PostCard post={otherPost} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 140 }, naturalHeight: { value: 78 } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', post.thumbnail);
   });
 });
 
