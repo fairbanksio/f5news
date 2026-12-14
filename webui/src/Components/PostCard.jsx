@@ -66,7 +66,7 @@ const getPublisherFallback = post => {
     return { src: politicoCoverSrc, label: 'Politico', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
   }
   if (hostname === 'cnn.com' || hostname.endsWith('.cnn.com')) {
-    return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview };
+    return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
   }
   if (isTechdirtHost(hostname)) {
     return { src: techdirtLogoSrc, label: 'Techdirt', minArticleWidth: 321, isPlaceholder: isTechdirtPlaceholder };

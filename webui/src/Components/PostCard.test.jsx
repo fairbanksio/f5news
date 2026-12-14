@@ -240,16 +240,16 @@ test('keeps external actions safe and replaces broken thumbnails', () => {
 describe.each([
   ['Axios', 'axios.com', axiosLogoSrc],
   ['Reuters', 'reuters.com', reutersLogoSrc],
-  ['CNN', 'cnn.com', cnnLogoSrc],
-])('%s image fallback', (label, domain, logo) => {
+  ['CNN', 'cnn.com', cnnLogoSrc, false],
+])('%s image fallback', (label, domain, logo, isLogo = true) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
 
-  test.each([null, '', 'default', 'image', 'not-a-url'])('uses the logo for an unusable thumbnail: %s', thumbnail => {
+  test.each([null, '', 'default', 'image', 'not-a-url'])('uses the publisher image for an unusable thumbnail: %s', thumbnail => {
     render(<PostCard post={{ ...publisherPost, thumbnail }} elId={0} />);
     const image = screen.getByRole('img', { name: label });
     expect(image).toHaveAttribute('src', logo);
-    expect(window.getComputedStyle(image).objectFit).toBe('contain');
-    expect(window.getComputedStyle(image).backgroundColor).toBe('rgb(255, 255, 255)');
+    expect(window.getComputedStyle(image).objectFit).toBe(isLogo ? 'contain' : 'cover');
+    expect(window.getComputedStyle(image).backgroundColor).toBe(isLogo ? 'rgb(255, 255, 255)' : 'rgba(0, 0, 0, 0)');
   });
 
   test('prefers a valid article image and falls back when it fails to load', () => {
@@ -260,7 +260,7 @@ describe.each([
     fireEvent.error(image);
     expect(image).toHaveAttribute('src', logo);
     expect(image).toHaveAccessibleName(label);
-    expect(window.getComputedStyle(image).backgroundColor).toBe('rgb(255, 255, 255)');
+    expect(window.getComputedStyle(image).backgroundColor).toBe(isLogo ? 'rgb(255, 255, 255)' : 'rgba(0, 0, 0, 0)');
     fireEvent.error(image);
     expect(image).toHaveAttribute('src', placeholderSrc);
     fireEvent.error(image);
