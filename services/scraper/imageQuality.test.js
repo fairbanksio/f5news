@@ -35,11 +35,7 @@ const model = (posts) => ({
   find(filter) {
     let selected = posts.filter((post) => matches(post, filter));
     return {
-      sort(order) {
-        selected.sort((a, b) => order.created_utc * (a.created_utc - b.created_utc) ||
-          (order._id ? order._id * String(a._id).localeCompare(String(b._id)) : 0));
-        return this;
-      },
+      sort() { selected.sort((a, b) => b.created_utc - a.created_utc); return this; },
       limit(count) { selected = selected.slice(0, count); return this; },
       then(resolve) { return Promise.resolve(selected.map((post) => ({ ...post }))).then(resolve); },
     };
@@ -181,10 +177,10 @@ test("manual publisher backfill repairs only verified external images without re
 test("a scheduled snapshot counts a redirect toward the three publisher requests after saving the feed", async () => {
   const cover = "https://cdn.publisher.example/story.jpg";
   const posts = [
-    record({ _id: "oldest", title: "Oldest story", created_utc: now.getTime() / 1000 - 600 }),
+    record({ _id: "newest", title: "New story", created_utc: now.getTime() / 1000 - 10 }),
     record({ _id: "missing", title: "Missing cover", thumbnail: undefined }),
     record({ _id: "tiny", title: "Tiny cover" }),
-    record({ _id: "fourth", title: "Fourth candidate", created_utc: now.getTime() / 1000 - 10 }),
+    record({ _id: "fourth", title: "Fourth candidate", created_utc: now.getTime() / 1000 - 500 }),
     record({ _id: "large", title: "Large cover", thumbnail: large }),
     record({ _id: "cooldown", title: "Recently checked", thumbnailQualityCheckedAt: now }),
     record({ _id: "internal", title: "Internal post", url: "https://www.reddit.com/r/politics/" }),
@@ -197,7 +193,7 @@ test("a scheduled snapshot counts a redirect toward the three publisher requests
     scrapePostsImpl: async ({ subreddit }) => {
       snapshots += 1;
       assert.equal(subreddit, "politics");
-      return Object.assign([{ data: { ...story, permalink: "/r/politics/comments/oldest/story/" } }], { risingNavigations: 1 });
+      return Object.assign([{ data: { ...story, permalink: "/r/politics/comments/newest/story/" } }], { risingNavigations: 1 });
     },
     mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now,
     logger: { ...logger, log: (line) => events.push(JSON.parse(line)) },
@@ -225,7 +221,7 @@ test("a scheduled snapshot counts a redirect toward the three publisher requests
   });
   await handler({ subreddit: "politics", scheduled: true });
   assert.equal(snapshots, 1);
-  assert.deepEqual(requests, ["/oldest", "/canonical", "/missing"]);
+  assert.deepEqual(requests, ["/newest", "/canonical", "/missing"]);
   assert.deepEqual(posts.map((post) => post.thumbnail), [cover, undefined, small, small, large, small, small]);
   assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), now.getTime());
   assert.equal(posts[1].thumbnailQualityCheckedAt, undefined);
@@ -243,7 +239,7 @@ test("a scheduled snapshot counts a redirect toward the three publisher requests
 test("scheduled cover repair can serve a cache hit after all three lookup slots are spent", async () => {
   const cover = "https://cdn.publisher.example/cached.jpg";
   const posts = ["first", "second", "deferred", "cached"].map((_id, index) =>
-    record({ _id, created_utc: now.getTime() / 1000 - 100 + index }));
+    record({ _id, created_utc: now.getTime() / 1000 - 100 - index }));
   const attempts = [];
   const events = [];
   const handler = createFetchPosts({
@@ -276,7 +272,7 @@ test("scheduled cover repair can serve a cache hit after all three lookup slots 
 test("cached covers still have a three-image measurement limit per scheduled run", async () => {
   const cover = "https://cdn.publisher.example/cached.jpg";
   const posts = Array.from({ length: 4 }, (_, index) =>
-    record({ _id: String(index), created_utc: now.getTime() / 1000 - 100 + index }));
+    record({ _id: String(index), created_utc: now.getTime() / 1000 - 100 - index }));
   let imageChecks = 0;
   const handler = createFetchPosts({
     scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
@@ -289,46 +285,6 @@ test("cached covers still have a three-image measurement limit per scheduled run
   assert.deepEqual(posts.map(post => post.thumbnail), [cover, cover, cover, small]);
   assert.equal(posts[3].thumbnailQualityCheckedAt, undefined);
 });
-
-for (const subreddit of ["politics", "worldnews"]) {
-  test(`scheduled ${subreddit} covers reach older eligible posts before newer arrivals`, async () => {
-    const cover = "https://cdn.publisher.example/older.jpg";
-    const seconds = now.getTime() / 1000;
-    const oldest = record({
-      _id: "older", sub: subreddit, created_utc: seconds - 6 * 3600,
-      thumbnailQualityCheckedAt: new Date(now.getTime() - 2 * 3600 * 1000),
-    });
-    const posts = [
-      ...Array.from({ length: 12 }, (_, index) => record({
-        _id: `new-${index}`, sub: subreddit, created_utc: seconds - 100 + index,
-      })),
-      oldest,
-      record({ _id: "expired", sub: subreddit, created_utc: seconds - 9 * 3600 }),
-      record({ _id: "cooling", sub: subreddit, created_utc: seconds - 7 * 3600, thumbnailQualityCheckedAt: now }),
-    ];
-    const lookups = [];
-    let snapshots = 0;
-    const handler = createFetchPosts({
-      scrapePostsImpl: async () => {
-        snapshots += 1;
-        return Object.assign([{ data: posts[0] }], { risingNavigations: 1 });
-      },
-      mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now,
-      logger,
-      imageSourceImpl: async (post, options) => {
-        if (!options.takePublisherRequest()) return "";
-        lookups.push(post._id);
-        return post._id === oldest._id ? cover : "";
-      },
-      fetchImageWidthImpl: async () => 1400,
-    });
-    await handler({ subreddit, scheduled: true });
-    assert.equal(snapshots, 1);
-    assert.deepEqual(lookups, ["older", "new-0", "new-1"]);
-    assert.equal(oldest.thumbnail, cover);
-    assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
-  });
-}
 
 test("scheduled Reddit cooldown leaves images and freshness timestamps untouched", async () => {
   for (const key of ["readBackoffSeconds", "readBackoffStartedSeconds"]) {

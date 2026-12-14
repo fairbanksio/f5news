@@ -166,7 +166,7 @@ const missingThumbnailFilter = () => ({
 const findMissingThumbnailPosts = async (
   newPostModel,
   subreddit,
-  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, oldestFirst = false, limit } = {}
+  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, limit } = {}
 ) => {
   const currentTime = now().getTime();
   const createdAfter = Math.floor(currentTime / 1000) - lookbackSeconds;
@@ -199,7 +199,7 @@ const findMissingThumbnailPosts = async (
   });
 
   if (typeof query.sort === "function") {
-    query = query.sort(oldestFirst ? { created_utc: 1, _id: 1 } : { created_utc: -1 });
+    query = query.sort({ created_utc: -1 });
   }
 
   if (typeof query.limit === "function") {
@@ -328,9 +328,7 @@ const backfillMissingPostImages = async (
   const metrics = createImageResolutionMetrics(subreddit, "backfill");
   let posts;
   try {
-    posts = await findMissingThumbnailPosts(newPostModel, subreddit, {
-      now, deadline, publisherOnly, publisherTarget, oldestFirst: Boolean(publisherRequestBudget), limit,
-    });
+    posts = await findMissingThumbnailPosts(newPostModel, subreddit, { now, deadline, publisherOnly, publisherTarget, limit });
   } catch (error) {
     logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "backfill_query", ...errorFields(error, redactionValues) });
     return { ...metrics, queryErrors: 1 };
