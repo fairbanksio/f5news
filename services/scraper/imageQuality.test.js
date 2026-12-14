@@ -231,14 +231,14 @@ test("a scheduled snapshot counts a redirect toward the three publisher requests
   assert.equal(completed.publisherCoversUpdated, 1);
   const repair = events.find((event) => event.eventType === "PUBLISHER_IMAGE_BACKFILL_COMPLETED");
   assert.equal(repair.trigger, "schedule");
-  assert.equal(repair.attempts, 3);
+  assert.equal(repair.attempts, 4);
   assert.equal(repair.publisherLookups, 3);
   assert.equal(repair.updated, 1);
 });
 
 test("scheduled cover repair can serve a cache hit after all three lookup slots are spent", async () => {
   const cover = "https://cdn.publisher.example/cached.jpg";
-  const posts = ["first", "second", "cached"].map((_id, index) =>
+  const posts = ["first", "second", "deferred", "cached"].map((_id, index) =>
     record({ _id, created_utc: now.getTime() / 1000 - 100 - index }));
   const attempts = [];
   const events = [];
@@ -249,6 +249,10 @@ test("scheduled cover repair can serve a cache hit after all three lookup slots 
     imageSourceImpl: async (post, options) => {
       attempts.push(post._id);
       if (post._id === "cached") return cover;
+      if (post._id === "deferred") {
+        assert.equal(options.takePublisherRequest(), false);
+        return "";
+      }
       assert.equal(options.takePublisherRequest(), true);
       if (post._id === "first") assert.equal(options.takePublisherRequest(), true);
       return "";
@@ -256,12 +260,30 @@ test("scheduled cover repair can serve a cache hit after all three lookup slots 
     fetchImageWidthImpl: async () => 1200,
   });
   await handler({ subreddit: "politics", scheduled: true });
-  assert.deepEqual(attempts, ["first", "second", "cached"]);
-  assert.equal(posts[2].thumbnail, cover);
+  assert.deepEqual(attempts, ["first", "second", "deferred", "cached"]);
+  assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+  assert.equal(posts[3].thumbnail, cover);
   const completed = events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED");
   assert.equal(completed.publisherLookups, 3);
   assert.equal(completed.publisherCoversUpdated, 1);
   assert.equal(completed.risingNavigations, 1);
+});
+
+test("cached covers still have a three-image measurement limit per scheduled run", async () => {
+  const cover = "https://cdn.publisher.example/cached.jpg";
+  const posts = Array.from({ length: 4 }, (_, index) =>
+    record({ _id: String(index), created_utc: now.getTime() / 1000 - 100 - index }));
+  let imageChecks = 0;
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now,
+    logger, imageSourceImpl: async () => cover,
+    fetchImageWidthImpl: async () => { imageChecks += 1; return 1200; },
+  });
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.equal(imageChecks, 3);
+  assert.deepEqual(posts.map(post => post.thumbnail), [cover, cover, cover, small]);
+  assert.equal(posts[3].thumbnailQualityCheckedAt, undefined);
 });
 
 test("scheduled Reddit cooldown leaves images and freshness timestamps untouched", async () => {
