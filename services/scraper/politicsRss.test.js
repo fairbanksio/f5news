@@ -94,3 +94,29 @@ test("CBC Business matches the exact article and reuses its publisher lookup", a
   assert.deepEqual(requests, [feed]);
   assert.equal(budget, 0);
 });
+
+test("The Atlantic matches the exact Atom article and caches its publisher image", async () => {
+  const article = "https://www.theatlantic.com/ideas/2026/12/example/689767/";
+  const feed = "https://www.theatlantic.com/feed/all/";
+  const image = "https://cdn.theatlantic.com/thumbor/hash=/media/img/mt/2026/12/example/original.jpg";
+  const requests = [];
+  let budget = 1;
+  const options = {
+    ...politicsOptions,
+    takePublisherRequest: () => budget > 0 && Boolean(budget--),
+    fetchImpl: async (url, { headers }) => {
+      requests.push(url);
+      assert.equal(headers["User-Agent"], "F5News/1.0 (+https://f5.news)");
+      return response("application/atom+xml", '<feed><entry>' +
+        '<link href="' + article.replace('689767', '111111') + '" rel="self" type="text/html"/>' +
+        '<link href="' + article + '?utm_source=feed" rel="alternate" type="text/html"/>' +
+        '<media:content url="https://cdn.theatlantic.com.other.example/cover.jpg"/>' +
+        '<media:content url="' + image + '"/></entry></feed>');
+    },
+  };
+  assert.equal(await imageSource({ sub: "politics", url: article }, options), image);
+  assert.equal(await imageSource({ sub: "politics", url: article + "?ref=share" }, options), image);
+  assert.equal(await imageSource({ sub: "politics", url: article.replace("689767", "111111") }, options), "");
+  assert.deepEqual(requests, [feed]);
+  assert.equal(budget, 0);
+});
