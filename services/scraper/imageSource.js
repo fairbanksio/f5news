@@ -927,7 +927,6 @@ const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
 const NYT_RSS_BASE = "https://rss.nytimes.com/services/xml/rss/nyt/";
 const LGBTQ_NATION_FEED = "https://www.lgbtqnation.com/feed/";
 const KANSAS_REFLECTOR_FEED = "https://kansasreflector.com/feed/localFeed";
-const ATLANTIC_FEED = "https://www.theatlantic.com/feed/all/";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["upshot", "Upshot"]]);
@@ -1010,24 +1009,15 @@ const scmpWorldArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const cbcBusinessArticlePath = (value) => {
+const cbcArticlePath = (value, section) => {
   const url = URL.parse(value);
   if (!url || !["cbc.ca", "www.cbc.ca"].includes(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
-      !/^\/news\/business\/[a-z0-9-]+-\d+\.\d+\/?$/.test(url.pathname)) return "";
-  return url.pathname.replace(/\/$/, "");
-};
-
-const atlanticArticlePath = (value) => {
-  const url = URL.parse(value);
-  if (!url || !["theatlantic.com", "www.theatlantic.com"].includes(url.hostname) ||
-      !isPublisherUrl(value, { httpsOnly: true }) ||
-      !/^\/[a-z0-9-]+\/\d{4}\/\d{2}\/[a-z0-9-]+\/\d+\/?$/.test(url.pathname)) return "";
+      !new RegExp(`^/news/${section}/[a-z0-9-]+-\\d+\\.\\d+/?$`).test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
-  { url: ATLANTIC_FEED, articlePath: atlanticArticlePath, imageHost: "cdn.theatlantic.com", atom: true },
   { url: PBS_POLITICS_FEED, articlePath: pbsArticlePath, imageHost: "d3i6fh83elv35t.cloudfront.net" },
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
@@ -1037,7 +1027,9 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
-  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: cbcBusinessArticlePath,
+  { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
+  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: value => cbcArticlePath(value, "business"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
 ];
 
@@ -1069,18 +1061,14 @@ const publisherFeaturedImage = (content, imageHost, path, imageInDescription) =>
   return "";
 };
 
-const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription, atom }) => {
+const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription }) => {
   const images = new Map();
   // Keep offsets for feeds that wrap their featured image in CDATA.
   const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,
     (block) => featuredImagePath ? " ".repeat(block.length) : "");
-  const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
-  for (const match of markup.matchAll(entry)) {
+  for (const match of markup.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi)) {
     const [, item] = match;
-    const link = atom
-      ? Array.from(item.matchAll(/<link\b[^>]*>/gi), ([tag]) => parseAttributes(tag))
-        .find(({ rel, type }) => rel === "alternate" && type === "text/html")?.href
-      : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
+    const link = item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
     if (enclosurePath) {
@@ -1103,15 +1091,8 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
     for (const [tag] of item.matchAll(/<media:content\b[^>]*>/gi)) {
       const { url, medium, width } = parseAttributes(tag);
       const candidate = URL.parse(url);
-      if (candidate?.hostname !== imageHost || !isPublisherUrl(url, { httpsOnly: true })) continue;
-      if (atom) {
-        if ((!medium || medium === "image") && /\.(?:jpe?g|png|webp)$/i.test(candidate.pathname)) {
-          images.set(article, candidate.href);
-          break;
-        }
-        continue;
-      }
-      if (medium !== "image" || !(Number(width) > 320)) continue;
+      if (medium !== "image" || !(Number(width) > 320) || candidate?.hostname !== imageHost ||
+          !isPublisherUrl(url, { httpsOnly: true })) continue;
       if (articlePath === apHealthArticlePath && !candidate.pathname.startsWith("/apnews.com/")) continue;
       if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);
@@ -1130,7 +1111,7 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
     const response = await fetchImpl(url, {
       headers: {
         Accept: url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
-        ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
+        ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
     });
