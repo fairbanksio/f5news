@@ -1000,6 +1000,14 @@ const scmpWorldArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const cbcBusinessArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["cbc.ca", "www.cbc.ca"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/news\/business\/[a-z0-9-]+-\d+\.\d+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
   { url: PBS_POLITICS_FEED, articlePath: pbsArticlePath, imageHost: "d3i6fh83elv35t.cloudfront.net" },
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
@@ -1010,6 +1018,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
+  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: cbcBusinessArticlePath,
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
 ];
 
 const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
@@ -1022,9 +1032,10 @@ const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
   return "";
 };
 
-const publisherFeaturedImage = (content, imageHost, path) => {
+const publisherFeaturedImage = (content, imageHost, path, imageInDescription) => {
   const html = content.match(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/)?.[1];
-  const tag = html?.match(/^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i)?.[1];
+  const leadingImage = imageInDescription ? /^\s*(<img\b[^>]*>)/i : /^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i;
+  const tag = html?.match(leadingImage)?.[1];
   if (!tag) return "";
   const { src, srcset, width } = parseAttributes(tag);
   const candidates = [...(srcset || "").matchAll(/([^\s,]+)\s+(\d+)w\s*(?:,|$)/g)]
@@ -1039,7 +1050,7 @@ const publisherFeaturedImage = (content, imageHost, path) => {
   return "";
 };
 
-const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featuredImagePath }) => {
+const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription }) => {
   const images = new Map();
   // Keep offsets for feeds that wrap their featured image in CDATA.
   const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,
@@ -1055,11 +1066,13 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       continue;
     }
     if (featuredImagePath) {
-      const content = /<content:encoded\b[^>]*>(\s*)<\/content:encoded\s*>/di.exec(item);
+      const element = imageInDescription ? /<description\b[^>]*>(\s*)<\/description\s*>/di :
+        /<content:encoded\b[^>]*>(\s*)<\/content:encoded\s*>/di;
+      const content = element.exec(item);
       if (!content) continue;
       const [start, end] = content.indices[1];
       const offset = match.indices[1][0];
-      const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath);
+      const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
       if (image) images.set(article, image);
       continue;
     }

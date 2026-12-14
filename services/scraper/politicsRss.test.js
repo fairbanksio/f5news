@@ -69,3 +69,28 @@ test("Mississippi Free Press resolves page metadata with one F5 request", async 
   }), image);
   assert.equal(lookups, 1);
 });
+
+test("CBC Business matches the exact article and reuses its publisher lookup", async () => {
+  const article = "https://www.cbc.ca/news/business/cpi-inflation-november-9.7460429";
+  const feed = "https://rss.cbc.ca/lineup/business.xml";
+  const image = "https://i.cbc.ca/ais/business,123/full/max/0/default.jpg?im=Crop%3B";
+  const requests = [];
+  let budget = 1;
+  const options = {
+    ...politicsOptions,
+    takePublisherRequest: () => budget > 0 && Boolean(budget--),
+    fetchImpl: async (url, request) => {
+      requests.push(url);
+      assert.equal(request.redirect, "manual");
+      return response("application/xml", '<rss><channel><item><link>' + article +
+        '?cmp=rss</link><description><![CDATA[<img src="' + image + '" width="620" height="349" />' +
+        ']]></description></item></channel></rss>');
+    },
+  };
+  assert.equal(await imageSource({ sub: "worldnews", url: article }, options), image);
+  assert.equal(await imageSource({ sub: "worldnews", url: article + "?ref=share" }, options), image);
+  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("7460429", "7460420") }, options), "");
+  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("/business/", "/canada/british-columbia/") }, options), "");
+  assert.deepEqual(requests, [feed]);
+  assert.equal(budget, 0);
+});
