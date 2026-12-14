@@ -70,9 +70,10 @@ test("Mississippi Free Press resolves page metadata with one F5 request", async 
   assert.equal(lookups, 1);
 });
 
-test("CBC British Columbia uses the exact story's leading RSS description image", async () => {
-  const article = "https://www.cbc.ca/news/canada/british-columbia/story-example-9.7458573";
-  const image = "https://i.cbc.ca/ais/abc,123/full/max/0/default.jpg?im=Crop%3B";
+test("CBC Business matches the exact article and reuses its publisher lookup", async () => {
+  const article = "https://www.cbc.ca/news/business/cpi-inflation-november-9.7460429";
+  const feed = "https://rss.cbc.ca/lineup/business.xml";
+  const image = "https://i.cbc.ca/ais/business,123/full/max/0/default.jpg?im=Crop%3B";
   const requests = [];
   let budget = 1;
   const options = {
@@ -81,49 +82,15 @@ test("CBC British Columbia uses the exact story's leading RSS description image"
     fetchImpl: async (url, request) => {
       requests.push(url);
       assert.equal(request.redirect, "manual");
-      return response("application/rss+xml", '<rss><channel>' +
-        '<item><link>' + article + '?cmp=rss</link><description><![CDATA[' +
-        '<img src="' + image + '" width="620"/><img src="https://i.cbc.ca/ais/other.jpg" width="1400"/>' +
-        ']]></description></item><item><link>' + article.replace('story-example', 'proxy-example') +
-        '</link><description><![CDATA[<img src="https://i.cbc.ca.other.example/ais/other.jpg" width="900"/>]]></description></item>' +
-        '</channel></rss>');
+      return response("application/xml", '<rss><channel><item><link>' + article +
+        '?cmp=rss</link><description><![CDATA[<img src="' + image + '" width="620" height="349" />' +
+        ']]></description></item></channel></rss>');
     },
   };
   assert.equal(await imageSource({ sub: "worldnews", url: article }, options), image);
   assert.equal(await imageSource({ sub: "worldnews", url: article + "?ref=share" }, options), image);
-  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("story-example", "proxy-example") }, options), "");
-  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("7458573", "7458537") }, options), "");
-  assert.deepEqual(requests, ["https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia"]);
-});
-
-test("CBC Business and British Columbia route exact articles to their own cached feeds", async () => {
-  const business = "https://www.cbc.ca/news/business/cpi-inflation-november-9.7460429";
-  const britishColumbia = "https://www.cbc.ca/news/canada/british-columbia/story-example-9.7458573";
-  const businessFeed = "https://rss.cbc.ca/lineup/business.xml";
-  const britishColumbiaFeed = "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia";
-  const businessImage = "https://i.cbc.ca/ais/business,123/full/max/0/default.jpg?im=Crop%3B";
-  const britishColumbiaImage = "https://i.cbc.ca/ais/bc,456/full/max/0/default.jpg?im=Crop%3B";
-  const requests = [];
-  let budget = 2;
-  const item = (url, image) => `<item><link>${url}?cmp=rss</link><description><![CDATA[
-    <img src="${image}" width="620" height="349" />]]></description></item>`;
-  const options = {
-    ...politicsOptions,
-    takePublisherRequest: () => budget > 0 && Boolean(budget--),
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(request.redirect, "manual");
-      assert.ok([businessFeed, britishColumbiaFeed].includes(url));
-      return response("application/xml", '<rss><channel>' +
-        item(business, url === businessFeed ? businessImage : britishColumbiaImage) +
-        item(britishColumbia, url === britishColumbiaFeed ? britishColumbiaImage : businessImage) +
-        '</channel></rss>');
-    },
-  };
-  assert.equal(await imageSource({ sub: "worldnews", url: business }, options), businessImage);
-  assert.equal(await imageSource({ sub: "worldnews", url: britishColumbia }, options), britishColumbiaImage);
-  assert.equal(await imageSource({ sub: "worldnews", url: business + "?ref=share" }, options), businessImage);
-  assert.equal(await imageSource({ sub: "worldnews", url: business.replace("7460429", "7460420") }, options), "");
-  assert.deepEqual(requests, [businessFeed, britishColumbiaFeed]);
+  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("7460429", "7460420") }, options), "");
+  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("/business/", "/canada/british-columbia/") }, options), "");
+  assert.deepEqual(requests, [feed]);
   assert.equal(budget, 0);
 });
