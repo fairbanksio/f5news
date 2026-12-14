@@ -569,6 +569,15 @@ const withTimeout = async (operation, timeoutMs, onTimeout) => {
   }
 };
 
+const normalizeHuffPostArticleUrl = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["huffpost.com", "www.huffpost.com"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/entry\/[a-z0-9-]+_n_[a-f0-9]{24}\/$/.test(url.pathname)) return value;
+  url.pathname = url.pathname.slice(0, -1);
+  return url.href;
+};
+
 const fetchArticleImage = async (url, options = {}) => {
   const fetchImpl = normalizeFetch(options.fetchImpl || fetch);
   const maxBytes = options.maxBytes || DEFAULT_MAX_BYTES;
@@ -578,7 +587,7 @@ const fetchArticleImage = async (url, options = {}) => {
     options.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES;
   const resolveHostname = options.resolveHostname || dns.lookup;
   const agent = makeSafeAgent(resolveHostname, { cnnArticle: true });
-  let nextUrl = url;
+  let nextUrl = normalizeHuffPostArticleUrl(url);
   let redirectCount = 0;
   let transientRetryCount = 0;
 
