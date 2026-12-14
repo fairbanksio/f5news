@@ -339,6 +339,7 @@ const backfillMissingPostImages = async (
     metrics.updated = 0;
   }
   await mapWithConcurrency(posts || [], publisherRequestBudget ? 1 : IMAGE_BACKFILL_CONCURRENCY, async (post) => {
+    if (publisherRequestBudget?.remainingImageChecks === 0) return;
     if (deadline && deadline - Date.now() < (publisherOnly ? PUBLISHER_BACKFILL_MIN_REMAINING_MS : 6000)) {
       if (job) job.optionalImagesDeferred = true;
       return;
@@ -360,6 +361,7 @@ const backfillMissingPostImages = async (
       let better = false;
       if (thumbnail && thumbnail !== post.thumbnail && (!publisherOnly || isPublisherUrl(thumbnail))) {
         const priorWidth = publisherOnly ? 320 : imageUrlWidth(post.thumbnail) || 320;
+        if (publisherRequestBudget) publisherRequestBudget.remainingImageChecks -= 1;
         const replacementWidth = await fetchImageWidthImpl(thumbnail, publisherOnly
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : {}) }
           : undefined);
@@ -520,6 +522,7 @@ const persistBatchImages = async (feed, dependencies, deadline) => {
 const repairScheduledCovers = async (feeds, dependencies, deadline) => {
   const publisherRequestBudget = {
     remaining: SCHEDULED_PUBLISHER_LOOKUP_LIMIT,
+    remainingImageChecks: SCHEDULED_PUBLISHER_LOOKUP_LIMIT,
     take() {
       if (this.remaining === 0) return false;
       this.remaining -= 1;
@@ -530,7 +533,8 @@ const repairScheduledCovers = async (feeds, dependencies, deadline) => {
     const { remaining } = publisherRequestBudget;
     if (!remaining || deadline - Date.now() < PUBLISHER_BACKFILL_MIN_REMAINING_MS) break;
     const job = {};
-    const options = { ...dependencies, deadline, job, publisherOnly: true, publisherRequestBudget, limit: remaining };
+    // Later candidates may have cached feed images even when all lookup slots are used.
+    const options = { ...dependencies, deadline, job, publisherOnly: true, publisherRequestBudget };
     const metrics = await backfillMissingPostImages(feed.subreddit, options);
     feed.job.publisherLookups = remaining - publisherRequestBudget.remaining;
     feed.job.publisherCoversUpdated = metrics.updated || 0;
