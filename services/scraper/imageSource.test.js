@@ -49,6 +49,82 @@ test("publisher-only resolution neither returns a Reddit fallback nor accepts Re
   }), "");
 });
 
+test("HuffPost article normalization preserves the query and uses one publisher request", async () => {
+  const path = "/entry/david-urban-gta-mosque-shooting_n_6b1d5daee4b0d016edca4bea";
+  const cover = "https://img.huffingtonpost.com/asset/6b1d7d4c220000c156ed82d4.jpeg?ops=1778_1000";
+  for (const hostname of ["huffpost.com", "www.huffpost.com"]) {
+    const article = `https://${hostname}${path}/?utm_source=share&ref=a%2Fb#photo`;
+    const requests = [];
+    let charges = 0;
+    const image = await imageSource({ url: article, thumbnail: "https://preview.redd.it/image.jpg?width=140" }, {
+      publisherOnly: true, maxRedirects: 0, maxTransientRetries: 0,
+      resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      takePublisherRequest: () => ++charges === 1,
+      fetchImpl: async (url) => {
+        requests.push(url);
+        return {
+          ok: true, status: 200, headers: createHeaders({ "content-type": "text/html" }),
+          body: Readable.from([`
+            <meta property="og:image" content="https://img.huffingtonpost.com/share.jpg">
+            <meta property="og:image:width" content="1200">
+            <script type="application/ld+json">
+              {"@type":"NewsArticle","image":{"url":"${cover}","width":1778,"height":1000}}
+            </script>
+          `]),
+        };
+      },
+    });
+    assert.equal(image, cover);
+    assert.equal(charges, 1);
+    assert.deepEqual(requests, [`https://${hostname}${path}?utm_source=share&ref=a%2Fb#photo`]);
+  }
+});
+
+test("HuffPost normalization leaves unrelated hosts and article paths unchanged", async () => {
+  const path = "/entry/story_n_6b1d5daee4b0d016edca4bea/";
+  for (const article of [
+    `http://www.huffpost.com${path}`,
+    `https://www.huffpost.com.publisher.example${path}`,
+    `https://news.huffpost.com${path}`,
+    "https://www.huffpost.com/section/politics/",
+    "https://www.huffpost.com/entry/story_n_123/",
+    `https://www.huffpost.com${path}/`,
+  ]) {
+    const requests = [];
+    await fetchArticleImage(article, {
+      maxTransientRetries: 0,
+      resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async (url) => {
+        requests.push(url);
+        return { ok: true, status: 200, headers: createHeaders({ "content-type": "text/html" }),
+          body: Readable.from(['<meta property="og:image" content="https://publisher.example/cover.jpg">']) };
+      },
+    });
+    assert.deepEqual(requests, [article]);
+  }
+});
+
+test("publisher redirects retain their location and normal request accounting", async () => {
+  const start = "https://publisher.example/story";
+  const target = "https://www.huffpost.com/entry/story_n_6b1d5daee4b0d016edca4bea/";
+  const requests = [];
+  let charges = 0;
+  const image = await fetchArticleImage(start, {
+    publisherOnly: true, maxRedirects: 1, maxTransientRetries: 0,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    takePublisherRequest: () => ++charges <= 2,
+    fetchImpl: async (url) => {
+      requests.push(url);
+      if (url === start) return { status: 302, headers: createHeaders({ location: target }) };
+      return { ok: true, status: 200, headers: createHeaders({ "content-type": "text/html" }),
+        body: Readable.from(['<meta property="og:image" content="https://publisher.example/cover.jpg">']) };
+    },
+  });
+  assert.equal(image, "https://publisher.example/cover.jpg");
+  assert.equal(charges, 2);
+  assert.deepEqual(requests, [start, target]);
+});
+
 test("extractMetaImage prefers og:image and resolves relative URLs", () => {
   const html = `
     <html>
