@@ -178,3 +178,44 @@ test("The Atlantic matches the exact Atom article and caches its publisher image
   assert.deepEqual(requests, [feed]);
   assert.equal(budget, 0);
 });
+
+for (const section of ["canada/british-columbia", "politics", "business"]) {
+  for (const [callerTimeout, expectedTimeout] of [[undefined, 2000], [5000, 2000], [750, 750]]) {
+    test(`CBC ${section} caps RSS timers at ${expectedTimeout}ms with caller timeout ${callerTimeout}`, async (t) => {
+      const article = `https://www.cbc.ca/news/${section}/story-9.1234567`;
+      const image = "https://i.cbc.ca/ais/cover.jpg";
+      const setTimeoutImpl = global.setTimeout;
+      const timers = [];
+      t.mock.method(global, "setTimeout", (callback, delay, ...args) => {
+        timers.push(delay);
+        return setTimeoutImpl(callback, delay, ...args);
+      });
+      assert.equal(await imageSource({ sub: "worldnews", url: article }, {
+        ...politicsOptions,
+        timeoutMs: callerTimeout,
+        takePublisherRequest: () => true,
+        fetchImpl: async () => response("application/rss+xml", `<rss><channel><item>
+          <link>${article}</link><description><![CDATA[<img src="${image}" width="620"/>]]></description>
+          </item></channel></rss>`),
+      }), image);
+      assert.deepEqual(timers, [expectedTimeout, expectedTimeout]);
+    });
+  }
+}
+
+test("Other scheduled publishers keep their 1500ms RSS timeout", async (t) => {
+  const setTimeoutImpl = global.setTimeout;
+  const timers = [];
+  t.mock.method(global, "setTimeout", (callback, delay, ...args) => {
+    timers.push(delay);
+    return setTimeoutImpl(callback, delay, ...args);
+  });
+  assert.equal(await imageSource({ sub: "politics", url: nytimesUrl }, {
+    ...politicsOptions,
+    timeoutMs: 5000,
+    takePublisherRequest: () => true,
+    fetchImpl: async () => response("application/rss+xml", `<rss><channel><item><link>${nytimesUrl}</link>
+      <media:content url="${nytimesImage}" medium="image" width="1000" /></item></channel></rss>`),
+  }), nytimesImage);
+  assert.deepEqual(timers, [1500, 1500]);
+});
