@@ -4,6 +4,7 @@ const test = require("node:test");
 const { imageSource } = require("./imageSource");
 
 const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
+const apPolitics = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const scmpFeed = "https://www.scmp.com/rss/5/feed/";
 const apStory = "https://apnews.com/article/dengue-update-91138957e88833c03ef09dc1ba7c5d7c";
 const scmpStory = "https://www.scmp.com/news/world/united-states-canada/article/3377812/senate-funding-update";
@@ -44,6 +45,27 @@ test("AP Health matches the exact News post and accepts only the AP image on Fli
   }), "");
   assert.deepEqual(articles, [apStory]);
   assert.deepEqual(requests, [apFeed]);
+});
+
+test("AP Politics uses its own magazine and reuses exact AP matches within the budget", async () => {
+  const article = "https://apnews.com/article/another-update-0123456789abcdef0123456789abcdef";
+  let budget = 1;
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => budget > 0 && Boolean(budget--),
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(item(article + "?utm_source=flipboard&amp;utm_content=AssociatedPress%2Fmagazine%2FPolitics",
+        media(apImage, 1200) + media(apImage.replace("/apnews.com/", "/other.com/"), 1600)),
+      "http://search.yahoo.com/mrss/");
+    },
+  };
+  assert.equal(await imageSource({ sub: "politics", url: article }, options), apImage);
+  assert.equal(await imageSource({ sub: "politics", url: article + "?ref=test" }, options), apImage);
+  assert.equal(await imageSource({ sub: "politics", url: apStory }, options), "");
+  assert.equal(await imageSource({ sub: "news", url: article }, options), "");
+  assert.deepEqual(requests, [apPolitics]);
 });
 
 test("SCMP World uses the final RSS endpoint and keeps its transformed publisher image", async () => {

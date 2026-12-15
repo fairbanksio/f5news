@@ -269,6 +269,43 @@ test("scheduled verification accepts cached cover repairs and enforces the reque
   await assert.rejects(verifyScheduled({ ...options, readEvents: () => readEvents(4) }), /politics/);
 });
 
+test("scheduled verification applies each feed's publisher budgets", async () => {
+  for (const [subreddit, limit] of [["politics", 3], ["news", 5], ["worldnews", 5]]) {
+    const options = { feeds: [subreddit], now: () => 1000, timeoutMs: 0, emit: () => {} };
+    const verify = (fields) => verifyScheduled({ ...options,
+      readEvents: async () => [scheduledEvent(subreddit, 1001, fields)] });
+    const summary = await verify({ publisherLookups: limit, publisherCoversUpdated: limit });
+    assert.equal(summary.feeds[0].publisherLookups, limit);
+    assert.equal(summary.feeds[0].publisherCoversUpdated, limit);
+    for (const field of ["publisherLookups", "publisherCoversUpdated", "publisherImageChecks"]) {
+      for (const value of [limit + 1, -1, 0.5, "1", null]) {
+        await assert.rejects(verify({ publisherLookups: 0, publisherCoversUpdated: 0, [field]: value }), /timed out/);
+      }
+    }
+    await assert.rejects(verify({ publisherCoversUpdated: limit + 1 }), /timed out/);
+  }
+});
+
+test("scheduled verification retains optional publisher peaks and caps hourly publisher counts", async () => {
+  for (const subreddit of ["news", "worldnews"]) {
+    const options = { feeds: [subreddit], now: () => 1000, timeoutMs: 0, emit: () => {} };
+    const verify = (fields) => verifyScheduled({ ...options,
+      readEvents: async () => [scheduledEvent(subreddit, 1001, fields)] });
+    const absent = await verify({});
+    assert.ok(!Object.hasOwn(absent.feeds[0], "peakPublisherLookups"));
+    assert.ok(!Object.hasOwn(absent.feeds[0], "peakPublisherImageChecks"));
+    for (const field of ["peakPublisherLookups", "peakPublisherImageChecks"]) {
+      for (const value of [0, 2]) {
+        const summary = await verify({ [field]: value });
+        assert.equal(summary.feeds[0][field], value);
+      }
+      for (const value of [3, -1, 0.5, "2", null]) {
+        await assert.rejects(verify({ [field]: value }), /timed out/);
+      }
+    }
+  }
+});
+
 test("scheduled verification ignores stale or manual runs and polls to a fresh schedule", async () => {
   let clock = 1000;
   let reads = 0;

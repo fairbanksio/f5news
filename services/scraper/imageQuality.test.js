@@ -87,6 +87,32 @@ test("small scrape fallbacks never overwrite large or unknown existing images", 
   }
 });
 
+test("the Reddit link icon allows an AP Politics RSS upgrade and cannot replace it later", async () => {
+  const icon = "https://www.redditstatic.com/shreddit/assets/link-post-fallback.svg";
+  const url = "https://apnews.com/article/example-0123456789abcdef0123456789abcdef";
+  const cover = "https://ic-cdn.flipboard.com/apnews.com/photo/_xlarge.jpeg";
+  const stored = record({ domain: "apnews.com", url, thumbnail: icon });
+  const requests = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => [{ data: { ...stored, thumbnail: icon } }],
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now, logger,
+    imageSourceImpl: (post, options) => imageSource(post, {
+      ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async feed => {
+        requests.push(feed);
+        return { ok: true, status: 200, headers: new Headers({ "content-type": "application/rss+xml" }),
+          text: async () => `<rss><item><link>${url}</link><media:content medium="image" width="1200" url="${cover}"/></item></rss>` };
+      },
+    }),
+    fetchImageWidthImpl: async () => 1200,
+  });
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.equal(stored.thumbnail, cover);
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.equal(stored.thumbnail, cover);
+  assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss"]);
+});
+
 test("a new post can keep its small fallback and a later source can upgrade it", async () => {
   const stored = record({ thumbnail: undefined });
   let selected = small;
@@ -348,7 +374,7 @@ for (const subreddit of ["politics", "worldnews"]) {
     });
     const posts = [
       ...Array.from({ length: 12 }, (_, index) => record({
-        _id: `new-${index}`, sub: subreddit, created_utc: seconds - 100 + index,
+        _id: `new-${index}`, sub: subreddit, created_utc: seconds - 100 + index, url: `https://publisher-${index}.example/story`,
       })),
       oldest,
       record({ _id: "expired", sub: subreddit, created_utc: seconds - 9 * 3600 }),
@@ -372,9 +398,10 @@ for (const subreddit of ["politics", "worldnews"]) {
     });
     await handler({ subreddit, scheduled: true });
     assert.equal(snapshots, 1);
-    assert.deepEqual(lookups, ["older", "new-0", "new-1"]);
+    const expected = subreddit === "worldnews" ? ["older", "new-0", "new-1", "new-2", "new-3"] : ["older", "new-0", "new-1"];
+    assert.deepEqual(lookups, expected);
     assert.equal(oldest.thumbnail, cover);
-    assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+    assert.equal(posts[expected.length - 1].thumbnailQualityCheckedAt, undefined);
   });
 }
 
@@ -382,14 +409,14 @@ test("scheduled retries yield to ABC stories that have waited longer without a c
   const sub = "news";
   const seconds = now.getTime() / 1000;
   const cover = "https://i.abcnewsfe.com/a/fixture/photo.jpg?w=1600";
-  const abc = record({ _id: "abc", sub, domain: "abcnews.com", created_utc: seconds - 4 * 3600 });
+  const abc = record({ _id: "abc", sub, domain: "abcnews.com", url: "https://abcnews.com/story", created_utc: seconds - 4 * 3600 });
   const posts = [
     ...Array.from({ length: 3 }, (_, index) => record({
       _id: `retry-${index}`, sub, created_utc: seconds - 6 * 3600 + index,
       thumbnailQualityCheckedAt: new Date(now.getTime() - (65 + index) * 60 * 1000),
     })),
     abc,
-    record({ _id: "new", sub, created_utc: seconds - 20 }),
+    record({ _id: "new", sub, url: "https://new.example/story", created_utc: seconds - 20 }),
   ];
   const lookups = [];
   const handler = createFetchPosts({
@@ -404,9 +431,67 @@ test("scheduled retries yield to ABC stories that have waited longer without a c
     fetchImageWidthImpl: async () => 1600,
   });
   await handler({ subreddit: sub, scheduled: true });
-  assert.deepEqual(lookups, ["abc", "retry-2", "retry-1"]);
+  assert.deepEqual(lookups, ["abc", "retry-2", "retry-1", "new"]);
   assert.equal(abc.thumbnail, cover);
   assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), now.getTime() - 65 * 60 * 1000);
+});
+
+for (const sub of ["news", "worldnews"]) {
+  test(`scheduled ${sub} shares five checks across publishers and groups subdomains`, async () => {
+    for (const cached of [false, true]) {
+      const hosts = ["www.paper.co.uk", "mobile.paper.co.uk", "paper.co.uk", "wire.co.uk", "one.example", "two.example", "three.example"];
+      const posts = hosts.map((host, index) => record({
+        sub, _id: String(index), title: "Story " + index, url: `https://${host}/${index}`,
+        created_utc: now.getTime() / 1000 - 200 + index,
+      }));
+      const events = [];
+      const measured = [];
+      const handler = createFetchPosts({
+        scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+        mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now,
+        logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+        imageSourceImpl: async (post, { takePublisherRequest }) =>
+          cached || takePublisherRequest() ? "https://cdn.example/" + post._id : "",
+        fetchImageWidthImpl: async url => { measured.push(new URL(url).pathname); return 1200; },
+      });
+      await handler({ subreddit: sub, scheduled: true });
+      assert.deepEqual(measured, ["/0", "/1", "/3", "/4", "/5"]);
+      assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+      assert.equal(posts[6].thumbnailQualityCheckedAt, undefined);
+      const completed = events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED");
+      assert.equal(completed.publisherLookups, cached ? 0 : 5);
+      assert.equal(completed.peakPublisherLookups, cached ? 0 : 2);
+      assert.equal(completed.peakPublisherImageChecks, 2);
+      assert.equal(completed.publisherImageChecks, 5);
+      assert.equal(completed.publisherCoversUpdated, 5);
+      assert.equal(completed.risingNavigations, 1);
+    }
+  });
+}
+
+test("a redirect uses the second publisher lookup and leaves the next article eligible", async () => {
+  const sub = "news";
+  const posts = ["www.example.org", "example.org", "other.example"].map((host, index) => record({
+    sub, _id: String(index), title: "Story " + index, url: `https://${host}/${index}`,
+    created_utc: now.getTime() / 1000 - 100 + index,
+  }));
+  const requests = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now, logger,
+    imageSourceImpl: (post, options) => imageSource(post, {
+      ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async url => {
+        requests.push(url);
+        return url === posts[0].url ? { status: 301, headers: new Headers({ location: "/canonical" }) }
+          : { status: 404, ok: false, headers: new Headers() };
+      },
+    }),
+  });
+  await handler({ subreddit: sub, scheduled: true });
+  assert.deepEqual(requests, [posts[0].url, "https://www.example.org/canonical", posts[2].url]);
+  assert.equal(posts[1].thumbnailQualityCheckedAt, undefined);
+  assert.equal(posts[2].thumbnailQualityCheckedAt.getTime(), now.getTime());
 });
 
 test("scheduled cover repairs compare measured width with the current preview", async () => {
