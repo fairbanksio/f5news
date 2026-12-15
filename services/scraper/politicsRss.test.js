@@ -128,6 +128,31 @@ test("CBC Business and British Columbia route exact articles to their own cached
   assert.equal(budget, 0);
 });
 
+test("CBC Politics reuses one feed across subreddits and matches the exact article", async () => {
+  const article = "https://www.cbc.ca/news/politics/story-9.1234567";
+  const other = "https://www.cbc.ca/news/politics/another-9.1234568";
+  const cover = "https://i.cbc.ca/ais/photo,123/full/max/0/default.jpg?im=Crop%3B";
+  const otherCover = cover.replace("photo", "other");
+  const item = (url, src) => `<item><link>${url}?cmp=rss</link><description><![CDATA[
+    <img src='${src}' width='620' height='349'/><p>Summary</p>]]></description></item>`;
+  let budget = 1;
+  const requests = [];
+  const options = {
+    ...politicsOptions,
+    takePublisherRequest: () => budget > 0 && Boolean(budget--),
+    fetchImpl: async url => {
+      requests.push(url);
+      return response("application/xml;charset=UTF-8", `<rss><channel>
+        ${item(other, otherCover)}${item(article, cover)}</channel></rss>`);
+    },
+  };
+  assert.equal(await imageSource({ sub: "worldnews", url: article + "?ref=share" }, options), cover);
+  assert.equal(await imageSource({ sub: "politics", url: other }, options), otherCover);
+  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("4567", "4569") }, options), "");
+  assert.deepEqual(requests, ["https://rss.cbc.ca/lineup/politics.xml"]);
+  assert.equal(budget, 0);
+});
+
 test("The Atlantic matches the exact Atom article and caches its publisher image", async () => {
   const article = "https://www.theatlantic.com/ideas/2026/12/example/689767/";
   const feed = "https://www.theatlantic.com/feed/all/";

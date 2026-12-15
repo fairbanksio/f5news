@@ -1039,6 +1039,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
+  { url: "https://rss.cbc.ca/lineup/politics.xml", articlePath: value => cbcArticlePath(value, "politics"),
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
   { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: value => cbcArticlePath(value, "business"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
 ];
