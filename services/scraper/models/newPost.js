@@ -6,6 +6,7 @@ const fetchedPost = new mongoose.Schema({
   commentLink: 'string',
   url: 'string',
   thumbnail: 'string',
+  thumbnailMeasuredWidth: Number,
   thumbnailQualityCheckedAt: { type: Date, select: false },
   created_utc: 'number',
   upvoteCount: 'number',

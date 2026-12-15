@@ -34,14 +34,17 @@ const matches = (post, filter) => Object.entries(filter).every(([field, value]) 
 const model = (posts) => ({
   aggregate(pipeline) {
     const [match, fields, order, limit, unset] = pipeline;
-    assert.deepEqual(fields, {
-      $set: { coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] } },
+    const cutoff = fields.$set.inFeedWindow.$and[0].$gt[1];
+    assert.deepEqual(fields.$set, {
+      inFeedWindow: { $and: [{ $gt: ["$created_utc", cutoff] }, { $gt: ["$upvoteCount", 5] }] },
+      coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
     });
-    assert.deepEqual(order, { $sort: { coverWaitSince: 1, created_utc: 1, _id: 1 } });
-    assert.deepEqual(unset, { $unset: ["coverWaitSince", "thumbnailQualityCheckedAt"] });
+    assert.deepEqual(order, { $sort: { inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } });
+    assert.deepEqual(unset, { $unset: ["inFeedWindow", "coverWaitSince", "thumbnailQualityCheckedAt"] });
+    const priority = post => Number(post.created_utc > cutoff && post.upvoteCount > 5);
     const waitSince = (post) => post.thumbnailQualityCheckedAt?.getTime() ?? post.created_utc * 1000;
     const selected = posts.filter((post) => matches(post, match.$match))
-      .sort((a, b) => waitSince(a) - waitSince(b) || a.created_utc - b.created_utc || String(a._id).localeCompare(String(b._id)))
+      .sort((a, b) => priority(b) - priority(a) || waitSince(a) - waitSince(b) || a.created_utc - b.created_utc || String(a._id).localeCompare(String(b._id)))
       .slice(0, limit.$limit);
     return {
       option({ maxTimeMS, timeoutMS }) {
@@ -309,6 +312,32 @@ test("cached covers still have a three-image measurement limit per scheduled run
   assert.equal(posts[3].thumbnailQualityCheckedAt, undefined);
 });
 
+test("scheduled covers prioritize the posts API window and spend spare slots on older cards", async () => {
+  for (const hour of [0, 10, 11, 23]) {
+    const clock = new Date(now);
+    clock.setUTCHours(hour);
+    const seconds = clock.getTime() / 1000;
+    const posts = [
+      record({ _id: "low-score", created_utc: seconds - 2 * 3600, upvoteCount: 5 }),
+      record({ _id: "older", created_utc: seconds - 6 * 3600, upvoteCount: 80 }),
+      record({ _id: "boundary", created_utc: seconds - 4 * 3600, upvoteCount: 40 }),
+      record({ _id: "waiting", created_utc: seconds - 3 * 3600, upvoteCount: 6 }),
+      record({ _id: "recent", created_utc: seconds - 100, upvoteCount: 100 }),
+    ];
+    const lookups = [];
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: { ...posts[4], ups: 100 } }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => clock, logger,
+      imageSourceImpl: async (post, options) => {
+        if (options.takePublisherRequest()) lookups.push(post._id);
+        return "";
+      },
+    });
+    await handler({ subreddit: "politics", scheduled: true });
+    assert.deepEqual(lookups, hour >= 11 ? ["waiting", "recent", "older"] : ["older", "boundary", "waiting"]);
+  }
+});
+
 for (const subreddit of ["politics", "worldnews"]) {
   test(`scheduled ${subreddit} covers reach older eligible posts before newer arrivals`, async () => {
     const cover = "https://cdn.publisher.example/older.jpg";
@@ -414,6 +443,55 @@ test("scheduled cover repairs compare measured width with the current preview", 
     const completed = events.find(({ eventType }) => eventType === "SCRAPER_JOB_COMPLETED");
     assert.equal(completed.publisherLookups, 1);
   }
+});
+
+test("later snapshots retain a measured publisher cover until a wider preview arrives", async () => {
+  const stored = record();
+  const cover = "https://cdn.example/photo.jpg";
+  let thumbnail = small;
+  let lookups = 0;
+  let measurements = 0;
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: record({ thumbnail }) }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now, logger,
+    imageSourceImpl: async (_post, { takePublisherRequest }) => {
+      lookups += 1;
+      return takePublisherRequest() ? cover : "";
+    },
+    fetchImageWidthImpl: async () => { measurements += 1; return 1280; },
+  });
+  const run = () => handler({ subreddit: "politics", scheduled: true });
+  await run();
+  for (thumbnail of [small, large, "https://preview.redd.it/story.jpg", "https://preview.redd.it/story.jpg?width=1280"]) {
+    await run();
+    assert.equal(stored.thumbnail, cover);
+    assert.equal(stored.thumbnailMeasuredWidth, 1280);
+  }
+  thumbnail = "https://preview.redd.it/story.jpg?width=1600";
+  await run();
+  assert.equal(stored.thumbnail, thumbnail);
+  assert.equal(stored.thumbnailMeasuredWidth, null);
+  assert.equal(lookups, 1);
+  assert.equal(measurements, 1);
+});
+
+test("a concurrent measurement protects a publisher cover during a scheduled snapshot", async () => {
+  const cover = "https://cdn.example/photo.jpg";
+  const stored = record({ thumbnail: cover });
+  const posts = model([stored]);
+  const write = posts.findOneAndUpdate;
+  posts.findOneAndUpdate = async (filter, update) => {
+    if (update.$set.thumbnail === large) stored.thumbnailMeasuredWidth = 1600;
+    return write(filter, update);
+  };
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: record({ thumbnail: large }) }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: posts, now: () => now, logger,
+    imageSourceImpl: async () => assert.fail("No publisher lookup expected"),
+  });
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.equal(stored.thumbnail, cover);
+  assert.equal(stored.thumbnailMeasuredWidth, 1600);
 });
 
 test("scheduled Reddit cooldown leaves images and freshness timestamps untouched", async () => {

@@ -199,13 +199,18 @@ const findMissingThumbnailPosts = async (
   };
 
   if (useWaitOrder) {
-    // A completed check goes behind posts that have been waiting longer.
+    // Match the posts API's normal window. Older cards can still use spare slots.
+    const feedHours = new Date(currentTime).getUTCHours() >= 11 ? 4 : 8;
+    const feedCutoff = Math.floor(currentTime / 1000) - feedHours * 3600;
     return newPostModel.aggregate([
       { $match: filter },
-      { $set: { coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] } } },
-      { $sort: { coverWaitSince: 1, created_utc: 1, _id: 1 } },
+      { $set: {
+        inFeedWindow: { $and: [{ $gt: ["$created_utc", feedCutoff] }, { $gt: ["$upvoteCount", 5] }] },
+        coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
+      } },
+      { $sort: { inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } },
       { $limit: limit },
-      { $unset: ["coverWaitSince", "thumbnailQualityCheckedAt"] },
+      { $unset: ["inFeedWindow", "coverWaitSince", "thumbnailQualityCheckedAt"] },
     ]).option(persistenceOptions({}, deadline));
   }
 
@@ -222,7 +227,7 @@ const findMissingThumbnailPosts = async (
   return query;
 };
 
-const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, deadline, expectedThumbnail, hasExpectedThumbnail = false } = {}) => {
+const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, measuredWidth, deadline, expectedThumbnail, hasExpectedThumbnail = false } = {}) => {
   const postKey = data._id ? { _id: data._id } : createPostKey(data);
   const fields = {};
   if (qualityCheckedAt) {
@@ -233,10 +238,16 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
     const candidateWidth = imageUrlWidth(thumbnail);
     const storedWidth = imageUrlWidth(expectedThumbnail);
     if (hasExpectedThumbnail && candidateWidth && storedWidth && candidateWidth < storedWidth) return null;
-    if (hasExpectedThumbnail && !isSmallRedditThumbnail(thumbnail)) {
-      // A concurrent image change must survive this snapshot's optional write.
+    if (hasExpectedThumbnail) {
+      // Keep the measured cover unless the listing supplies a wider preview.
       postKey.thumbnail = expectedThumbnail === undefined ? { $exists: false } : expectedThumbnail;
+      postKey.$and = [{ $or: [
+        { thumbnailMeasuredWidth: null },
+        ...(candidateWidth ? [{ thumbnailMeasuredWidth: { $lt: candidateWidth } }] : []),
+      ] }];
+      fields.thumbnailMeasuredWidth = null;
     }
+    if (measuredWidth) fields.thumbnailMeasuredWidth = measuredWidth;
     fields.thumbnail = thumbnail;
     if (isSmallRedditThumbnail(thumbnail)) {
       // A low-resolution fallback must not replace a better image from another run.
@@ -372,16 +383,16 @@ const backfillMissingPostImages = async (
     const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, imageSourceImpl, logger, redactionValues, { deadline, job, publisherOnly, takePublisherRequest });
     if (deferred) return;
     if (qualityCheck || publisherOnly) {
-      let better = false;
+      let measuredWidth = null;
       if (thumbnail && thumbnail !== post.thumbnail && (!publisherOnly || isPublisherUrl(thumbnail))) {
-        const priorWidth = imageUrlWidth(post.thumbnail) ?? 320;
+        const priorWidth = post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail) ?? 320;
         if (publisherRequestBudget) publisherRequestBudget.remainingImageChecks -= 1;
         const replacementWidth = await fetchImageWidthImpl(thumbnail, publisherOnly
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : {}) }
           : undefined);
         const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
-        better = imageWidth !== null && imageWidth > priorWidth;
-        if (publisherOnly && !better) {
+        if (imageWidth !== null && imageWidth > priorWidth) measuredWidth = imageWidth;
+        if (publisherOnly && !measuredWidth) {
           logStructured(logger, {
             eventType: "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", subreddit, domain: getPostDomain(post), postId: getPostId(post),
             reason: imageWidth === null ? "image_width_unavailable" : "image_not_larger",
@@ -390,10 +401,10 @@ const backfillMissingPostImages = async (
         }
       }
       if (publisherTarget) {
-        metrics[better ? "resolved" : "missing"] += 1;
-        if (!better) return;
+        metrics[measuredWidth ? "resolved" : "missing"] += 1;
+        if (!measuredWidth) return;
       }
-      const updated = await saveOptionalThumbnail(newPostModel, post, better ? thumbnail : null, subreddit, "backfill", metrics, logger, redactionValues, { qualityCheckedAt: now(), deadline });
+      const updated = await saveOptionalThumbnail(newPostModel, post, measuredWidth ? thumbnail : null, subreddit, "backfill", metrics, logger, redactionValues, { qualityCheckedAt: now(), measuredWidth, deadline });
       if (publisherOnly && updated) metrics.updated += 1;
       return;
     }
