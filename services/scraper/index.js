@@ -166,7 +166,7 @@ const missingThumbnailFilter = () => ({
 const findMissingThumbnailPosts = async (
   newPostModel,
   subreddit,
-  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, oldestFirst = false, limit } = {}
+  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, useWaitOrder = false, limit } = {}
 ) => {
   const currentTime = now().getTime();
   const createdAfter = Math.floor(currentTime / 1000) - lookbackSeconds;
@@ -174,7 +174,7 @@ const findMissingThumbnailPosts = async (
     { thumbnailQualityCheckedAt: { $exists: false } },
     { thumbnailQualityCheckedAt: { $lt: new Date(currentTime - IMAGE_QUALITY_CHECK_INTERVAL_MS) } },
   ] };
-  let query = newPostModel.find({
+  const filter = {
     sub: subreddit,
     created_utc: { $gt: createdAfter },
     is_self: { $ne: true },
@@ -196,10 +196,22 @@ const findMissingThumbnailPosts = async (
       url: { $regex: "^https?://(?!(?:[a-z0-9-]+\\.)*(?:reddit\\.com|redd\\.it|redditmedia\\.com|redditstatic\\.com)\\.?(?:[:/?#]|$))", $options: "i" },
       ...(publisherTarget ? { commentLink: { $regex: `^/r/${subreddit}/comments/${publisherTarget.postId}(?:/[^?#]*)?$` } } : { $and: [qualityCooldown] }),
     } : {}),
-  });
+  };
 
+  if (useWaitOrder) {
+    // A completed check goes behind posts that have been waiting longer.
+    return newPostModel.aggregate([
+      { $match: filter },
+      { $set: { coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] } } },
+      { $sort: { coverWaitSince: 1, created_utc: 1, _id: 1 } },
+      { $limit: limit },
+      { $unset: ["coverWaitSince", "thumbnailQualityCheckedAt"] },
+    ]).option(persistenceOptions({}, deadline));
+  }
+
+  let query = newPostModel.find(filter);
   if (typeof query.sort === "function") {
-    query = query.sort(oldestFirst ? { created_utc: 1, _id: 1 } : { created_utc: -1 });
+    query = query.sort({ created_utc: -1 });
   }
 
   if (typeof query.limit === "function") {
@@ -329,7 +341,7 @@ const backfillMissingPostImages = async (
   let posts;
   try {
     posts = await findMissingThumbnailPosts(newPostModel, subreddit, {
-      now, deadline, publisherOnly, publisherTarget, oldestFirst: Boolean(publisherRequestBudget), limit,
+      now, deadline, publisherOnly, publisherTarget, useWaitOrder: Boolean(publisherRequestBudget), limit,
     });
   } catch (error) {
     logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "backfill_query", ...errorFields(error, redactionValues) });
