@@ -374,12 +374,20 @@ const backfillMissingPostImages = async (
     if (qualityCheck || publisherOnly) {
       let better = false;
       if (thumbnail && thumbnail !== post.thumbnail && (!publisherOnly || isPublisherUrl(thumbnail))) {
-        const priorWidth = publisherOnly ? 320 : imageUrlWidth(post.thumbnail) || 320;
+        const priorWidth = imageUrlWidth(post.thumbnail) ?? 320;
         if (publisherRequestBudget) publisherRequestBudget.remainingImageChecks -= 1;
         const replacementWidth = await fetchImageWidthImpl(thumbnail, publisherOnly
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : {}) }
           : undefined);
-        better = Number.isFinite(replacementWidth) && replacementWidth > priorWidth;
+        const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
+        better = imageWidth !== null && imageWidth > priorWidth;
+        if (publisherOnly && !better) {
+          logStructured(logger, {
+            eventType: "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", subreddit, domain: getPostDomain(post), postId: getPostId(post),
+            reason: imageWidth === null ? "image_width_unavailable" : "image_not_larger",
+            priorWidth, imageWidth,
+          });
+        }
       }
       if (publisherTarget) {
         metrics[better ? "resolved" : "missing"] += 1;

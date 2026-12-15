@@ -1010,11 +1010,11 @@ const scmpWorldArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const cbcBusinessArticlePath = (value) => {
+const cbcArticlePath = (value, section) => {
   const url = URL.parse(value);
   if (!url || !["cbc.ca", "www.cbc.ca"].includes(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
-      !/^\/news\/business\/[a-z0-9-]+-\d+\.\d+\/?$/.test(url.pathname)) return "";
+      !new RegExp(`^/news/${section}/[a-z0-9-]+-\\d+\\.\\d+/?$`).test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -1037,7 +1037,9 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
-  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: cbcBusinessArticlePath,
+  { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
+  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: value => cbcArticlePath(value, "business"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
 ];
 
@@ -1063,7 +1065,7 @@ const publisherFeaturedImage = (content, imageHost, path, imageInDescription) =>
   candidates.sort((a, b) => b.width - a.width);
   for (const candidate of candidates) {
     const url = URL.parse(candidate.url);
-    if (candidate.width > 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
+    if (candidate.width >= 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
         isPublisherUrl(candidate.url, { httpsOnly: true })) return url.href;
   }
   return "";
@@ -1111,7 +1113,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
         }
         continue;
       }
-      if (medium !== "image" || !(Number(width) > 320)) continue;
+      if (medium !== "image" || !(Number(width) >= 320)) continue;
       if (articlePath === apHealthArticlePath && !candidate.pathname.startsWith("/apnews.com/")) continue;
       if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);
