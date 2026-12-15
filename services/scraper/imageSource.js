@@ -1065,7 +1065,7 @@ const publisherFeaturedImage = (content, imageHost, path, imageInDescription) =>
   candidates.sort((a, b) => b.width - a.width);
   for (const candidate of candidates) {
     const url = URL.parse(candidate.url);
-    if (candidate.width > 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
+    if (candidate.width >= 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
         isPublisherUrl(candidate.url, { httpsOnly: true })) return url.href;
   }
   return "";
@@ -1113,7 +1113,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
         }
         continue;
       }
-      if (medium !== "image" || !(Number(width) > 320)) continue;
+      if (medium !== "image" || !(Number(width) >= 320)) continue;
       if (articlePath === apHealthArticlePath && !candidate.pathname.startsWith("/apnews.com/")) continue;
       if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);

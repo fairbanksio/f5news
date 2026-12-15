@@ -380,6 +380,42 @@ test("scheduled retries yield to ABC stories that have waited longer without a c
   assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), now.getTime() - 65 * 60 * 1000);
 });
 
+test("scheduled cover repairs compare measured width with the current preview", async () => {
+  const cover = "https://publisher.example/cover.jpg?width=320";
+  for (const [width, upgraded, reason] of [
+    [320, true, undefined],
+    [140, false, "image_not_larger"],
+    [null, false, "image_width_unavailable"],
+  ]) {
+    const stored = record();
+    const events = [];
+    let snapshots = 0;
+    let checks = 0;
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => {
+        snapshots += 1;
+        return Object.assign([{ data: stored }], { risingNavigations: 1 });
+      },
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now,
+      logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+      imageSourceImpl: async (_post, { takePublisherRequest }) => takePublisherRequest() ? cover : "",
+      fetchImageWidthImpl: async () => { checks += 1; return width; },
+    });
+    await handler({ subreddit: "politics", scheduled: true });
+    assert.equal(stored.thumbnail, upgraded ? cover : small);
+    assert.equal(snapshots, 1);
+    assert.equal(checks, 1);
+    const rejected = events.find(({ eventType }) => eventType === "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED");
+    assert.equal(rejected?.reason, reason);
+    if (rejected) {
+      assert.equal(rejected.priorWidth, 140);
+      assert.equal(rejected.imageWidth, width);
+    }
+    const completed = events.find(({ eventType }) => eventType === "SCRAPER_JOB_COMPLETED");
+    assert.equal(completed.publisherLookups, 1);
+  }
+});
+
 test("scheduled Reddit cooldown leaves images and freshness timestamps untouched", async () => {
   for (const key of ["readBackoffSeconds", "readBackoffStartedSeconds"]) {
     const fetchedAt = new Date(now.getTime() - 600_000);
@@ -480,7 +516,7 @@ test("targeted publisher backfill rejects unsafe input and preserves the existin
     newPostModel: model([stored]), mongooseClient: { connect: async () => {} }, logger, now: () => now,
     fetchImageWidthImpl: async () => {
       if (concurrent) stored.thumbnail = large;
-      return concurrent ? 1200 : 320;
+      return concurrent ? 1200 : 140;
     },
   });
   const event = { publisherImageBackfill: true, subreddit: "politics", publisherPostId: "abc", publisherImageUrl: "https://cdn.example/public.jpg" };
