@@ -331,13 +331,27 @@ async function verifyScheduled({ readEvents, feeds = FEEDS, requireOneNavigation
         const { risingNavigations } = terminal.record;
         if (requireOneNavigation || risingNavigations !== undefined) assert.equal(risingNavigations, 1, "Expected one Rising navigation");
         const { publisherLookups, publisherCoversUpdated } = terminal.record;
+        const hourlyFeed = ["news", "worldnews"].includes(subreddit);
+        const publisherLimit = hourlyFeed ? 5 : 3;
         if (publisherLookups !== undefined) {
-          assert.ok(Number.isInteger(publisherLookups) && publisherLookups >= 0 && publisherLookups <= 3);
+          assert.ok(Number.isInteger(publisherLookups) && publisherLookups >= 0 && publisherLookups <= publisherLimit);
+        }
+        if (publisherLookups !== undefined || publisherCoversUpdated !== undefined) {
           // A cached publisher response can repair a cover without a lookup.
-          assert.ok(Number.isInteger(publisherCoversUpdated) && publisherCoversUpdated >= 0 && publisherCoversUpdated <= 3);
+          assert.ok(Number.isInteger(publisherCoversUpdated) && publisherCoversUpdated >= 0 && publisherCoversUpdated <= publisherLimit);
+        }
+        const publisherCounts = {};
+        for (const field of ["publisherImageChecks", "peakPublisherLookups", "peakPublisherImageChecks"]) {
+          const value = terminal.record[field];
+          if (value === undefined) continue;
+          const limit = field === "publisherImageChecks" ? publisherLimit : (hourlyFeed ? 2 : 3);
+          assert.ok(Number.isSafeInteger(value) && value >= 0 && value <= limit);
+          publisherCounts[field] = value;
         }
         summaries.push({ subreddit, timestamp: terminal.timestamp, ...result,
-          ...(publisherLookups !== undefined ? { publisherLookups, publisherCoversUpdated } : {}),
+          ...(publisherLookups !== undefined ? { publisherLookups } : {}),
+          ...(publisherCoversUpdated !== undefined ? { publisherCoversUpdated } : {}),
+          ...publisherCounts,
           ...(risingNavigations === 1 ? { risingNavigations } : {}) });
       } catch { /* A later scheduled run can recover before the deadline. */ }
     }

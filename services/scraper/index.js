@@ -1,3 +1,4 @@
+const { getDomain } = require("tldts");
 const { probeRedditOAuth } = require("./oauth-probe");
 const mongoose = require("./db");
 const { errorFields, sanitizeImageFailure, sanitizeUrl } = require("./telemetry");
@@ -25,6 +26,9 @@ const IMAGE_BACKFILL_CONCURRENCY = 5;
 const IMAGE_BACKFILL_LIMIT = 25;
 const PUBLISHER_BACKFILL_LIMIT = 10;
 const SCHEDULED_PUBLISHER_LOOKUP_LIMIT = 3;
+const HOURLY_PUBLISHER_LOOKUP_LIMIT = 5;
+const HOURLY_PER_PUBLISHER_LIMIT = 2;
+const isHourlyFeed = subreddit => ["news", "worldnews"].includes(subreddit);
 const PUBLISHER_BACKFILL_TIMEOUT_MS = 45_000;
 const PUBLISHER_BACKFILL_MIN_REMAINING_MS = 13_000;
 const IMAGE_BACKFILL_LOOKBACK_SECONDS = 8 * 60 * 60;
@@ -374,11 +378,18 @@ const backfillMissingPostImages = async (
     const qualityCheck = hasUsableThumbnail(post.thumbnail);
     if (qualityCheck && (!isSmallRedditThumbnail(post.thumbnail) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
+    const publisher = publisherRequestBudget?.usageFor(getPostUrl(post));
+    if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
     let deferred = false;
     const takePublisherRequest = publisherRequestBudget && (() => {
-      const allowed = publisherRequestBudget.take();
-      deferred = !allowed;
-      return allowed;
+      // RSS misses and article redirects draw from the same publisher's allowance.
+      if (!publisherRequestBudget.remaining || publisher.lookups >= publisherRequestBudget.perPublisher) {
+        deferred = true;
+        return false;
+      }
+      publisher.lookups += 1;
+      publisherRequestBudget.remaining -= 1;
+      return true;
     });
     const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, imageSourceImpl, logger, redactionValues, { deadline, job, publisherOnly, takePublisherRequest });
     if (deferred) return;
@@ -386,7 +397,10 @@ const backfillMissingPostImages = async (
       let measuredWidth = null;
       if (thumbnail && thumbnail !== post.thumbnail && (!publisherOnly || isPublisherUrl(thumbnail))) {
         const priorWidth = post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail) ?? 320;
-        if (publisherRequestBudget) publisherRequestBudget.remainingImageChecks -= 1;
+        if (publisherRequestBudget) {
+          publisher.imageChecks += 1;
+          publisherRequestBudget.remainingImageChecks -= 1;
+        }
         const replacementWidth = await fetchImageWidthImpl(thumbnail, publisherOnly
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : {}) }
           : undefined);
@@ -498,6 +512,8 @@ const finishFeed = ({ job, subreddit, stage, terminalError, startedAt, event, co
     ...(Number.isSafeInteger(job.risingNavigations) ? { risingNavigations: job.risingNavigations } : {}),
     ...(Number.isSafeInteger(job.publisherLookups) ? {
       publisherLookups: job.publisherLookups, publisherCoversUpdated: job.publisherCoversUpdated,
+      publisherImageChecks: job.publisherImageChecks,
+      peakPublisherLookups: job.peakPublisherLookups, peakPublisherImageChecks: job.peakPublisherImageChecks,
     } : {}),
     ...(job.sessionMode ? { sessionMode: job.sessionMode, sessionGeneration: job.sessionGeneration } : {}),
     ...(job.sessionRenewalDeferred ? { sessionRenewalDeferred: true } : {}),
@@ -553,24 +569,36 @@ const persistBatchImages = async (feed, dependencies, deadline) => {
 };
 
 const repairScheduledCovers = async (feeds, dependencies, deadline) => {
+  // Hourly jobs run one feed at a time. A batch keeps its shared three-lookup budget.
+  const hourly = feeds.length === 1 && isHourlyFeed(feeds[0].subreddit);
+  const limit = hourly ? HOURLY_PUBLISHER_LOOKUP_LIMIT : SCHEDULED_PUBLISHER_LOOKUP_LIMIT;
+  const publishers = new Map();
   const publisherRequestBudget = {
-    remaining: SCHEDULED_PUBLISHER_LOOKUP_LIMIT,
-    remainingImageChecks: SCHEDULED_PUBLISHER_LOOKUP_LIMIT,
-    take() {
-      if (this.remaining === 0) return false;
-      this.remaining -= 1;
-      return true;
+    remaining: limit,
+    remainingImageChecks: limit,
+    usageFor(articleUrl) {
+      const host = new URL(articleUrl).hostname;
+      const domain = getDomain(host) || host;
+      if (!publishers.has(domain)) publishers.set(domain, { lookups: 0, imageChecks: 0 });
+      return publishers.get(domain);
     },
   };
   for (const feed of feeds) {
-    const { remaining } = publisherRequestBudget;
-    if (!remaining || deadline - Date.now() < PUBLISHER_BACKFILL_MIN_REMAINING_MS) break;
+    const { remaining, remainingImageChecks } = publisherRequestBudget;
+    if (!remaining || !remainingImageChecks || deadline - Date.now() < PUBLISHER_BACKFILL_MIN_REMAINING_MS) break;
+    publishers.clear();
+    publisherRequestBudget.perPublisher = isHourlyFeed(feed.subreddit)
+      ? HOURLY_PER_PUBLISHER_LIMIT : SCHEDULED_PUBLISHER_LOOKUP_LIMIT;
     const job = {};
     // Later candidates may have cached feed images even when all lookup slots are used.
     const options = { ...dependencies, deadline, job, publisherOnly: true, publisherRequestBudget };
     const metrics = await backfillMissingPostImages(feed.subreddit, options);
     feed.job.publisherLookups = remaining - publisherRequestBudget.remaining;
+    feed.job.publisherImageChecks = remainingImageChecks - publisherRequestBudget.remainingImageChecks;
     feed.job.publisherCoversUpdated = metrics.updated || 0;
+    const usage = [...publishers.values()];
+    feed.job.peakPublisherLookups = Math.max(0, ...usage.map(entry => entry.lookups));
+    feed.job.peakPublisherImageChecks = Math.max(0, ...usage.map(entry => entry.imageChecks));
     logStructured(dependencies.logger, {
       eventType: "PUBLISHER_IMAGE_BACKFILL_COMPLETED", trigger: "schedule", subreddit: feed.subreddit,
       candidates: metrics.candidates || 0, attempts: metrics.attempts, publisherLookups: feed.job.publisherLookups, updated: feed.job.publisherCoversUpdated,

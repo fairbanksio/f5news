@@ -923,6 +923,7 @@ const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
 const AP_HEALTH_FEED = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
+const AP_POLITICS_FEED = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
 const NYT_RSS_BASE = "https://rss.nytimes.com/services/xml/rss/nyt/";
 const LGBTQ_NATION_FEED = "https://www.lgbtqnation.com/feed/";
@@ -930,6 +931,7 @@ const KANSAS_REFLECTOR_FEED = "https://kansasreflector.com/feed/localFeed";
 const ATLANTIC_FEED = "https://www.theatlantic.com/feed/all/";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
+const CBC_FEED_TIMEOUT_MS = 2000;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["upshot", "Upshot"]]);
 const publisherFeedCaches = new WeakMap();
 
@@ -994,7 +996,7 @@ const axiosArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const apHealthArticlePath = (value) => {
+const apArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || !["apnews.com", "www.apnews.com"].includes(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
@@ -1032,17 +1034,18 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
-  { url: AP_HEALTH_FEED, articlePath: apHealthArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
+  { url: AP_HEALTH_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
+  { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
   { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
-    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
   { url: "https://rss.cbc.ca/lineup/politics.xml", articlePath: value => cbcArticlePath(value, "politics"),
-    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
   { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: value => cbcArticlePath(value, "business"),
-    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
 ];
 
 const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
@@ -1116,7 +1119,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
         continue;
       }
       if (medium !== "image" || !(Number(width) >= 320)) continue;
-      if (articlePath === apHealthArticlePath && !candidate.pathname.startsWith("/apnews.com/")) continue;
+      if (articlePath === apArticlePath && !candidate.pathname.startsWith("/apnews.com/")) continue;
       if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);
       selectedWidth = Number(width);
@@ -1209,8 +1212,9 @@ const imageSource = async (data, options = {}) => {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
       if (!article) continue;
+      const feedTimeoutMs = feed.timeoutMs || NYT_FALLBACK_TIMEOUT_MS;
       const images = await cachedPublisherFeed(feed,
-        SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
+        SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || feedTimeoutMs, feedTimeoutMs));
       const image = images?.get(article);
       if (image) return image;
       break;
