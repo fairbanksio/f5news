@@ -46,10 +46,13 @@ const TRANSIENT_RESPONSE_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
 const canRetryTransientFailure = (retryCount, maxRetries) =>
   retryCount < maxRetries;
 
+const REDDIT_LINK_PLACEHOLDER = /^https?:\/\/(?:www\.)?redditstatic\.com\/shreddit\/assets\/link-post-fallback\.svg(?:[?#].*)?$/i;
+
 const hasUsableThumbnail = (thumbnail) => {
   return (
     typeof thumbnail === "string" &&
     thumbnail.length > 0 &&
+    !REDDIT_LINK_PLACEHOLDER.test(thumbnail) &&
     !["default", "self", "spoiler", "nsfw", "image"].includes(thumbnail) &&
     /^https?:\/\//.test(thumbnail)
   );
@@ -1244,6 +1247,7 @@ const imageSource = async (data, options = {}) => {
 module.exports = {
   extractMetaImage,
   fetchArticleImage,
+  REDDIT_LINK_PLACEHOLDER,
   hasUsableThumbnail,
   imageUrlWidth,
   isSmallRedditThumbnail,

@@ -8,6 +8,7 @@ const { scrapePosts, scrapeBatch } = require("./browser-source");
 const { inspectSession } = require("./browser-session");
 const { captureChallenge } = require("./challenge-capture");
 const {
+  REDDIT_LINK_PLACEHOLDER,
   hasUsableThumbnail,
   imageUrlWidth,
   isSmallRedditThumbnail,
@@ -164,6 +165,7 @@ const missingThumbnailFilter = () => ({
     { thumbnail: null },
     { thumbnail: "" },
     { thumbnail: { $in: ["default", "self", "spoiler", "nsfw", "image"] } },
+    { thumbnail: { $regex: REDDIT_LINK_PLACEHOLDER.source, $options: "i" } },
   ],
 });
 

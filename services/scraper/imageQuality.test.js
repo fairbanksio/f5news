@@ -87,6 +87,32 @@ test("small scrape fallbacks never overwrite large or unknown existing images", 
   }
 });
 
+test("the Reddit link icon allows an AP Politics RSS upgrade and cannot replace it later", async () => {
+  const icon = "https://www.redditstatic.com/shreddit/assets/link-post-fallback.svg";
+  const url = "https://apnews.com/article/example-0123456789abcdef0123456789abcdef";
+  const cover = "https://ic-cdn.flipboard.com/apnews.com/photo/_xlarge.jpeg";
+  const stored = record({ domain: "apnews.com", url, thumbnail: icon });
+  const requests = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => [{ data: { ...stored, thumbnail: icon } }],
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now, logger,
+    imageSourceImpl: (post, options) => imageSource(post, {
+      ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async feed => {
+        requests.push(feed);
+        return { ok: true, status: 200, headers: new Headers({ "content-type": "application/rss+xml" }),
+          text: async () => `<rss><item><link>${url}</link><media:content medium="image" width="1200" url="${cover}"/></item></rss>` };
+      },
+    }),
+    fetchImageWidthImpl: async () => 1200,
+  });
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.equal(stored.thumbnail, cover);
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.equal(stored.thumbnail, cover);
+  assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss"]);
+});
+
 test("a new post can keep its small fallback and a later source can upgrade it", async () => {
   const stored = record({ thumbnail: undefined });
   let selected = small;
