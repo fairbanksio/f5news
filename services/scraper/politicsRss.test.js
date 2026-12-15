@@ -105,8 +105,8 @@ test("CBC Business and British Columbia route exact articles to their own cached
   const britishColumbiaImage = "https://i.cbc.ca/ais/bc,456/full/max/0/default.jpg?im=Crop%3B";
   const requests = [];
   let budget = 2;
-  const item = (url, image) => `<item><link>${url}?cmp=rss</link><description><![CDATA[
-    <img src="${image}" width="620" height="349" />]]></description></item>`;
+  const item = (url, image, width = 620) => `<item><link>${url}?cmp=rss</link><description><![CDATA[
+    <img src="${image}" width="${width}" />]]></description></item>`;
   const options = {
     ...politicsOptions,
     takePublisherRequest: () => budget > 0 && Boolean(budget--),
@@ -115,7 +115,7 @@ test("CBC Business and British Columbia route exact articles to their own cached
       assert.equal(request.redirect, "manual");
       assert.ok([businessFeed, britishColumbiaFeed].includes(url));
       return response("application/xml", '<rss><channel>' +
-        item(business, url === businessFeed ? businessImage : britishColumbiaImage) +
+        item(business, url === businessFeed ? businessImage : britishColumbiaImage, 320) +
         item(britishColumbia, url === britishColumbiaFeed ? britishColumbiaImage : businessImage) +
         '</channel></rss>');
     },
