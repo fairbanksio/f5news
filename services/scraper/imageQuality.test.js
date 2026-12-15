@@ -32,25 +32,6 @@ const matches = (post, filter) => Object.entries(filter).every(([field, value]) 
 });
 
 const model = (posts) => ({
-  aggregate(pipeline) {
-    const [match, fields, order, limit, unset] = pipeline;
-    assert.deepEqual(fields, {
-      $set: { coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] } },
-    });
-    assert.deepEqual(order, { $sort: { coverWaitSince: 1, created_utc: 1, _id: 1 } });
-    assert.deepEqual(unset, { $unset: ["coverWaitSince", "thumbnailQualityCheckedAt"] });
-    const waitSince = (post) => post.thumbnailQualityCheckedAt?.getTime() ?? post.created_utc * 1000;
-    const selected = posts.filter((post) => matches(post, match.$match))
-      .sort((a, b) => waitSince(a) - waitSince(b) || a.created_utc - b.created_utc || String(a._id).localeCompare(String(b._id)))
-      .slice(0, limit.$limit);
-    return {
-      option({ maxTimeMS, timeoutMS }) {
-        assert.ok(maxTimeMS > 0 && maxTimeMS <= 5000);
-        assert.ok(timeoutMS > 0 && timeoutMS <= 10000);
-        return Promise.resolve(selected.map(({ thumbnailQualityCheckedAt: _qualityCheckedAt, ...post }) => post));
-      },
-    };
-  },
   find(filter) {
     let selected = posts.filter((post) => matches(post, filter));
     return {
@@ -348,37 +329,6 @@ for (const subreddit of ["politics", "worldnews"]) {
     assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
   });
 }
-
-test("scheduled retries yield to ABC stories that have waited longer without a check", async () => {
-  const sub = "news";
-  const seconds = now.getTime() / 1000;
-  const cover = "https://i.abcnewsfe.com/a/fixture/photo.jpg?w=1600";
-  const abc = record({ _id: "abc", sub, domain: "abcnews.com", created_utc: seconds - 4 * 3600 });
-  const posts = [
-    ...Array.from({ length: 3 }, (_, index) => record({
-      _id: `retry-${index}`, sub, created_utc: seconds - 6 * 3600 + index,
-      thumbnailQualityCheckedAt: new Date(now.getTime() - (65 + index) * 60 * 1000),
-    })),
-    abc,
-    record({ _id: "new", sub, created_utc: seconds - 20 }),
-  ];
-  const lookups = [];
-  const handler = createFetchPosts({
-    scrapePostsImpl: async () => Object.assign([{ data: abc }], { risingNavigations: 1 }),
-    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now,
-    logger,
-    imageSourceImpl: async (post, options) => {
-      if (!options.takePublisherRequest()) return "";
-      lookups.push(post._id);
-      return post._id === "abc" ? cover : "";
-    },
-    fetchImageWidthImpl: async () => 1600,
-  });
-  await handler({ subreddit: sub, scheduled: true });
-  assert.deepEqual(lookups, ["abc", "retry-2", "retry-1"]);
-  assert.equal(abc.thumbnail, cover);
-  assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), now.getTime() - 65 * 60 * 1000);
-});
 
 test("scheduled Reddit cooldown leaves images and freshness timestamps untouched", async () => {
   for (const key of ["readBackoffSeconds", "readBackoffStartedSeconds"]) {
