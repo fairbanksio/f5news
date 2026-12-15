@@ -1010,11 +1010,11 @@ const scmpWorldArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const cbcArticlePath = (value, section) => {
+const cbcBusinessArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || !["cbc.ca", "www.cbc.ca"].includes(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
-      !new RegExp(`^/news/${section}/[a-z0-9-]+-\\d+\\.\\d+/?$`).test(url.pathname)) return "";
+      !/^\/news\/business\/[a-z0-9-]+-\d+\.\d+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -1037,9 +1037,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
-  { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
-    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
-  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: value => cbcArticlePath(value, "business"),
+  { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: cbcBusinessArticlePath,
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true },
 ];
 
