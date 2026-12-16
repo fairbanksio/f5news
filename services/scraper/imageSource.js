@@ -946,6 +946,11 @@ const nytArticlePath = (value) => {
   return url.pathname;
 };
 
+const nytUsArticlePath = (value) => {
+  const article = nytArticlePath(value);
+  return article.split("/")[4] === "us" ? article : "";
+};
+
 const nytUpshotArticlePath = (value) => {
   const article = nytArticlePath(value);
   return /^\/\d{4}\/\d{2}\/\d{2}\/upshot\//.test(article) ? article : "";
@@ -1043,6 +1048,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
   { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
+  { url: `${NYT_RSS_BASE}US.xml`, articlePath: nytUsArticlePath, imageHost: "static01.nyt.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
