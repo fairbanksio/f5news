@@ -19,6 +19,10 @@ const response = (contentType, body) => ({
 });
 
 for (const [name, url, feed, image, imageMarkup] of [
+  ["NYT US", "https://www.nytimes.com/2026/12/07/us/politics/example.html", "https://rss.nytimes.com/services/xml/rss/nyt/US.xml",
+    "https://static01.nyt.com/images/us.jpg",
+    '<media:content url="https://static01.nyt.com/images/small.jpg" medium="image" width="320" />' +
+    '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/us.jpg" width="1800" />'],
   ["NYT Upshot", nytimesUrl, "https://rss.nytimes.com/services/xml/rss/nyt/Upshot.xml", nytimesImage,
     `<media:content url="${nytimesImage}" medium="image" width="1000" />`],
   ["LGBTQ Nation", lgbtqNationUrl, "https://www.lgbtqnation.com/feed/", lgbtqNationImage,
