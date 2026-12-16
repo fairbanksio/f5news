@@ -3,6 +3,7 @@ const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource } = require("./imageSource");
 
+const apUs = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
 const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
 const apPolitics = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const scmpFeed = "https://www.scmp.com/rss/5/feed/";
@@ -21,14 +22,49 @@ const scheduled = {
   resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
 };
 
+test("AP US News caches exact covers for later cards even after a Health miss uses the last lookup", async () => {
+  const requests = [];
+  const another = apStory.replace("dengue-update", "different-story").replace("9113", "7331");
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 2,
+    fetchImpl: async (url, request) => {
+      requests.push(url);
+      assert.equal(request.redirect, "manual");
+      return xml(url === apUs ? item(another + "?utm_source=flipboard", media(apImage, 1200)) : "",
+        "http://search.yahoo.com/mrss/");
+    },
+  };
+  assert.equal(await imageSource({ sub: "news", url: apStory }, options), "");
+  assert.equal(await imageSource({ sub: "news", url: another + "?ref=share" }, options), apImage);
+  assert.deepEqual(requests, [apUs, apFeed]);
+});
+
+test("AP US News hits use one lookup and never substitute related stories", async () => {
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 1,
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(item(apStory, media(apImage, 1200)), "http://search.yahoo.com/mrss/");
+    },
+  };
+  assert.equal(await imageSource({ sub: "news", url: apStory }, options), apImage);
+  assert.equal(await imageSource({ sub: "news", url: apStory + "?share=1" }, options), apImage);
+  assert.equal(await imageSource({ sub: "news", url: apStory.replace("dengue-update", "other") }, options), "");
+  assert.deepEqual(requests, [apUs]);
+});
+
 test("AP Health matches the exact News post and accepts only the AP image on Flipboard", async () => {
-  let remaining = 1;
+  let remaining = 2;
   const requests = [];
   const options = {
     ...scheduled,
     takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
     fetchImpl: async url => {
       requests.push(url);
+      if (url === apUs) return xml("", "http://search.yahoo.com/mrss/");
       return xml(item(apStory + "?utm_source=flipboard",
         media(apImage, 1200) + media(apImage.replace("/apnews.com/", "/other.com/"), 2000) +
         media("https://preview.redd.it/image.jpg", 2400)), "http://search.yahoo.com/mrss/");
@@ -37,14 +73,14 @@ test("AP Health matches the exact News post and accepts only the AP image on Fli
   assert.equal(await imageSource({ sub: "news", url: apStory }, options), apImage);
   assert.equal(await imageSource({ sub: "news", url: apStory + "?ref=sample" }, options), apImage);
   assert.equal(await imageSource({ sub: "news", url: apStory.replace("dengue-update", "other") }, options), "");
-  assert.deepEqual(requests, [apFeed]);
+  assert.deepEqual(requests, [apUs, apFeed]);
 
   const articles = [];
   assert.equal(await imageSource({ sub: "politics", url: apStory }, {
     ...options, fetchArticleImageImpl: async url => { articles.push(url); return ""; },
   }), "");
   assert.deepEqual(articles, [apStory]);
-  assert.deepEqual(requests, [apFeed]);
+  assert.deepEqual(requests, [apUs, apFeed]);
 });
 
 test("AP Politics uses its own magazine and reuses exact AP matches within the budget", async () => {

@@ -925,6 +925,7 @@ const PBS_RSS_BASE = "https://www.pbs.org/newshour/feeds/rss/";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
+const AP_US_NEWS_FEED = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
 const AP_HEALTH_FEED = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
 const AP_POLITICS_FEED = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
@@ -1044,6 +1045,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
+  { url: AP_US_NEWS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: AP_HEALTH_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
@@ -1228,6 +1230,8 @@ const imageSource = async (data, options = {}) => {
         SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || feedTimeoutMs, feedTimeoutMs));
       const image = images?.get(article);
       if (image) return image;
+      // AP article paths omit the section. Check Health only after a valid US News miss.
+      if (feed.url === AP_US_NEWS_FEED && images) continue;
       break;
     }
   }
