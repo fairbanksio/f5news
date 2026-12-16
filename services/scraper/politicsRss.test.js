@@ -3,6 +3,8 @@ const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource } = require("./imageSource");
 
+const interceptArticle = "https://theintercept.com/2026/12/15/example/";
+const interceptImage = "https://theintercept.com/wp-content/uploads/2026/12/photo.jpg?fit=1600%2C800";
 const nytimesUrl = "https://www.nytimes.com/2026/12/07/upshot/example.html";
 const nytimesImage = "https://static01.nyt.com/images/upshot.png";
 const lgbtqNationUrl = "https://www.lgbtqnation.com/2026/12/example/";
@@ -19,6 +21,9 @@ const response = (contentType, body) => ({
 });
 
 for (const [name, url, feed, image, imageMarkup] of [
+  ["The Intercept", interceptArticle, "https://theintercept.com/feed/", interceptImage,
+    `<media:content url='${interceptImage}' width='1600' height='800' />
+     <media:content url="${interceptImage.replace("photo", "related")}" medium="image" width="2400" height="1200" />`],
   ["NYT Technology", "https://www.nytimes.com/2026/12/07/technology/example.html",
     "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", "https://static01.nyt.com/images/technology.jpg",
     '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/technology.jpg" width="1800" />'],
@@ -59,6 +64,24 @@ for (const [name, url, feed, image, imageMarkup] of [
     assert.equal(remaining, 0);
   });
 }
+
+test("The Intercept never substitutes related photos for an unusable first media tag", async () => {
+  for (const first of [
+    'url="https://other.example/wp-content/uploads/image.jpg" width="1600" height="800"',
+    `url="${interceptImage}" medium="video" width="1600" height="800"`,
+    `url="${interceptImage}" medium="image"`,
+    `url="${interceptImage}" width="140" height="70"`,
+  ]) {
+    let remaining = 1;
+    const result = await imageSource({ sub: "politics", url: interceptArticle }, {
+      ...politicsOptions,
+      takePublisherRequest: () => remaining-- > 0,
+      fetchImpl: async () => response("text/xml", `<rss><item><link>${interceptArticle}</link>
+        <media:content ${first}/><media:content url="${interceptImage}" width="1200" height="800" /></item></rss>`),
+    });
+    assert.equal(result, "");
+  }
+});
 
 test("Mississippi Free Press resolves page metadata with one F5 request", async () => {
   const url = "https://www.mississippifreepress.org/redistricting-example/";

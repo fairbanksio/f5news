@@ -952,6 +952,13 @@ const nytSectionArticlePath = section => value => {
   return article.split("/")[4] === section ? article : "";
 };
 
+const interceptArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || url.hostname !== "theintercept.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const lgbtqNationArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || !["lgbtqnation.com", "www.lgbtqnation.com"].includes(url.hostname) ||
@@ -1048,6 +1055,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
     url: `${NYT_RSS_BASE}${NYT_SECTION_FEEDS.get(section)}.xml`,
     articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com",
   })),
+  { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
@@ -1114,6 +1122,17 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
       if (image) images.set(article, image);
+      continue;
+    }
+    if (articlePath === interceptArticlePath) {
+      // Only the first media tag describes the story. Later tags can be related articles.
+      const tag = item.match(/<media:content\b[^>]*>/i)?.[0];
+      if (!tag) continue;
+      const { url, medium, width, height } = parseAttributes(tag);
+      const image = URL.parse(url);
+      if (image?.hostname === imageHost && /^\/wp-content\/uploads\/.+\.(?:jpe?g|png|webp)$/i.test(image.pathname) &&
+          (!medium || medium === "image") && Number(width) >= 320 && Number(height) > 0 &&
+          isPublisherUrl(url, { httpsOnly: true })) images.set(article, image.href);
       continue;
     }
     let selectedWidth = 0;
