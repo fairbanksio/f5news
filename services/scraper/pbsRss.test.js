@@ -44,6 +44,29 @@ test("PBS repairs share one cached RSS request and match exact article paths", a
   assert.deepEqual(requests, [feed]);
 });
 
+test("PBS Nation and Politics cache their own feeds and match only the exact article", async () => {
+  const nation = article.replace("/politics/", "/nation/");
+  const nationFeed = "https://www.pbs.org/newshour/feeds/rss/nation";
+  const photo = image.replace("cover", "nation");
+  const requests = [];
+  let remaining = 2;
+  const options = {
+    ...optionsFor(async url => {
+      requests.push(url);
+      return url === nationFeed ? response(item(nation, photo) + item(nation + "-update")) : response(item(article));
+    }),
+    takePublisherRequest: () => remaining-- > 0,
+    fetchArticleImageImpl: async () => "",
+  };
+  assert.equal(await imageSource({ url: nation + "?ref=share" }, options), photo);
+  assert.equal(await imageSource({ url: article }, options), image);
+  assert.equal(await imageSource({ url: nation + "/" }, options), photo);
+  assert.equal(await imageSource({ url: nation + "-other" }, options), "");
+  assert.equal(await imageSource({ url: nation.replace("/nation/", "/show/") }, options), "");
+  assert.deepEqual(requests, [nationFeed, feed]);
+  assert.equal(remaining, 0);
+});
+
 test("an exhausted publisher budget leaves PBS available for a later run", async () => {
   let requests = 0;
   const options = optionsFor(async url => {
