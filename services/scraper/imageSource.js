@@ -4,6 +4,7 @@ const http = require("http");
 const https = require("https");
 const net = require("net");
 const { normalizeFetch } = require("./fetchInterop");
+const sfgate = require("./sfgateCovers");
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const DEFAULT_TIMEOUT_MS = 3000;
@@ -1165,14 +1166,17 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
     if (!(await isSafeHttpUrl(url, { resolveHostname })) || controller.signal.aborted) return null;
     const response = await fetchImpl(url, {
       headers: {
-        Accept: url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
+        Accept: feed.json ? "application/json" : url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
         ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
     });
     try {
-      if (!response.ok || !/\b(?:rss\+xml|xml)\b/i.test(getHeader(response, "content-type"))) return null;
-      return publisherFeedImages(await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES), feed);
+      const type = getHeader(response, "content-type");
+      const expected = feed.json ? /^application\/json(?:;|$)/i : /\b(?:rss\+xml|xml)\b/i;
+      if (!response.ok || !expected.test(type)) return null;
+      const body = await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES);
+      return feed.parse ? feed.parse(body) : publisherFeedImages(body, feed);
     } finally {
       await destroyResponseBody(response);
     }
@@ -1237,6 +1241,11 @@ const imageSource = async (data, options = {}) => {
 
   // Scheduled repairs measure image dimensions before saving the cover.
   if (options.publisherOnly && options.takePublisherRequest) {
+    const path = sfgate.articlePath(articleUrl);
+    if (path) {
+      return sfgate.findCover(path, feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
+        options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS)));
+    }
     for (const feed of SCHEDULED_PUBLISHER_FEEDS) {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
