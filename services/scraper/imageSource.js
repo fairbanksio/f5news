@@ -947,14 +947,9 @@ const nytArticlePath = (value) => {
   return url.pathname;
 };
 
-const nytUsArticlePath = (value) => {
+const nytSectionArticlePath = section => value => {
   const article = nytArticlePath(value);
-  return article.split("/")[4] === "us" ? article : "";
-};
-
-const nytUpshotArticlePath = (value) => {
-  const article = nytArticlePath(value);
-  return /^\/\d{4}\/\d{2}\/\d{2}\/upshot\//.test(article) ? article : "";
+  return article.split("/")[4] === section ? article : "";
 };
 
 const lgbtqNationArticlePath = (value) => {
@@ -1049,8 +1044,10 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: AP_HEALTH_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
-  { url: `${NYT_RSS_BASE}Upshot.xml`, articlePath: nytUpshotArticlePath, imageHost: "static01.nyt.com" },
-  { url: `${NYT_RSS_BASE}US.xml`, articlePath: nytUsArticlePath, imageHost: "static01.nyt.com" },
+  ...["upshot", "us", "technology"].map(section => ({
+    url: `${NYT_RSS_BASE}${NYT_SECTION_FEEDS.get(section)}.xml`,
+    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com",
+  })),
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
@@ -1194,7 +1191,7 @@ const fetchNytRssImage = async (article, options) => {
   const timeoutMs = Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS);
   const startedAt = Date.now();
   const url = `${NYT_RSS_BASE}${feed}.xml`;
-  const articlePath = feed === "Upshot" ? nytUpshotArticlePath : nytArticlePath;
+  const articlePath = feed === "Upshot" ? nytSectionArticlePath(section) : nytArticlePath;
   const ttlMs = feed === "Upshot" ? SCHEDULED_PUBLISHER_FEED_TTL_MS : NYT_FEED_TTL_MS;
   const images = await cachedPublisherFeed({ url, articlePath, imageHost: "static01.nyt.com" },
     ttlMs, options, timeoutMs);
