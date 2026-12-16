@@ -921,7 +921,7 @@ const isExternalLinkPost = (data) => {
 
 const NYT_FEED_TTL_MS = 5 * 60_000;
 const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
-const PBS_POLITICS_FEED = "https://www.pbs.org/newshour/feeds/rss/politics";
+const PBS_RSS_BASE = "https://www.pbs.org/newshour/feeds/rss/";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
@@ -967,11 +967,11 @@ const kansasReflectorArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const pbsArticlePath = (value) => {
+const pbsArticlePath = (value, section) => {
   const url = URL.parse(value);
   if (!url || !["pbs.org", "www.pbs.org"].includes(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
-      !/^\/newshour\/politics\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+      !new RegExp(`^/newshour/${section}/[a-z0-9-]+/?$`).test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -1033,7 +1033,9 @@ const atlanticArticlePath = (value) => {
 
 const SCHEDULED_PUBLISHER_FEEDS = [
   { url: ATLANTIC_FEED, articlePath: atlanticArticlePath, imageHost: "cdn.theatlantic.com", atom: true },
-  { url: PBS_POLITICS_FEED, articlePath: pbsArticlePath, imageHost: "d3i6fh83elv35t.cloudfront.net" },
+  ...["politics", "nation"].map(section => ({
+    url: PBS_RSS_BASE + section, articlePath: value => pbsArticlePath(value, section), imageHost: "d3i6fh83elv35t.cloudfront.net",
+  })),
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
