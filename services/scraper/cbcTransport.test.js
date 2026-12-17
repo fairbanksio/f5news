@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
-const http2 = require("node:http2");
+const childProcess = require("node:child_process");
 const { fetchImageWidth } = require("./imageSource");
 
 const url = "https://i.cbc.ca/ais/example/full/max/0/default.jpg?im=Crop%3B";
@@ -10,33 +10,28 @@ const publicDns = async () => [{ address: "93.184.216.34", family: 4 }];
 // JPEG header for a 1280 x 720 image.
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 2, 208, 5, 0, 3, 1, 17, 0, 2, 17, 0, 3, 17, 0]);
 
-function transport(t, { status = 206, bytes = jpeg, stalled = false } = {}) {
+function transport(t, { status = 206, bytes = jpeg, stalled = false, exitCode } = {}) {
   const calls = [];
-  // Block accidental HTTP/1 requests before they reach a socket.
   for (const mod of [require("node:http"), require("node:https")]) {
     t.mock.method(mod, "request", () => { throw new Error("Unexpected network request"); });
   }
-  t.mock.method(http2, "connect", (origin, options, callback) => {
-    const client = new EventEmitter();
-    client.destroyed = false;
-    client.destroy = () => { client.destroyed = true; };
-    client.close = () => client.destroy();
-    client.request = (headers) => {
-      const stream = new PassThrough();
-      const call = { origin, options, headers, client, stream };
-      calls.push(call);
-      stream.end = () => {
-        queueMicrotask(() => {
-          stream.emit("response", { ":status": status, "content-type": "image/jpeg", location: "/other" });
-          if (bytes) stream.write(bytes);
-          if (!stalled) stream.push(null);
-        });
-        return stream;
-      };
-      return stream;
-    };
-    queueMicrotask(() => { callback?.(); client.emit("connect"); });
-    return client;
+  t.mock.method(childProcess, "spawn", (binary, args, options) => {
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.stdout = new PassThrough();
+    child.kill = () => { child.killed = true; };
+    calls.push({ binary, args, options, child });
+    queueMicrotask(() => {
+      if (exitCode) {
+        child.exitCode = exitCode;
+        return child.emit("close", exitCode);
+      }
+      child.stdout.write(`HTTP/2 ${status} \r\nContent-Type: image/jpeg\r\n`);
+      child.stdout.write("\r\n");
+      if (bytes) child.stdout.write(bytes);
+      if (!stalled) child.stdout.end();
+    });
+    return child;
   });
   return calls;
 }
@@ -45,15 +40,33 @@ test("CBC width finishes from a complete JPEG header while the body stalls", asy
   const calls = transport(t, { stalled: true });
   assert.equal(await fetchImageWidth(url, { resolveHostname: publicDns, imageTimeoutMs: 100 }), 1280);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].headers[":method"], "GET");
-  assert.equal(calls[0].headers.range, "bytes=0-65535");
-  assert.equal(calls[0].headers[":path"], "/ais/example/full/max/0/default.jpg?im=Crop%3B");
-  assert.equal(typeof calls[0].options.lookup, "function");
-  assert.equal(calls[0].stream.destroyed, true);
-  assert.equal(calls[0].client.destroyed, true);
+  const { binary, args, options, child } = calls[0];
+  assert.equal(binary, "/usr/bin/curl");
+  assert.deepEqual(options.env, {});
+  assert.equal(options.shell, undefined);
+  assert.equal(args[0], "-q");
+  for (const option of ["--http2", "--no-location", "--globoff", "--no-buffer"]) assert.ok(args.includes(option));
+  const value = flag => args[args.indexOf(flag) + 1];
+  assert.equal(value("--resolve"), "i.cbc.ca:443:93.184.216.34");
+  assert.equal(value("--noproxy"), "*");
+  assert.equal(value("--range"), "0-65535");
+  assert.equal(value("--retry"), "0");
+  assert.equal(value("--url"), url);
+  assert.equal(child.stdout.destroyed, true);
+  assert.equal(child.killed, true);
 });
 
-test("CBC deadline destroys a stalled stream and session", async t => {
+test("CBC transport errors stop after one attempt", async t => {
+  const calls = transport(t, { exitCode: 35 });
+  const errors = [];
+  assert.equal(await fetchImageWidth(url, {
+    resolveHostname: publicDns, onImageFailure: failure => errors.push(failure.reason),
+  }), null);
+  assert.deepEqual(errors, ["fetch_error"]);
+  assert.equal(calls.length, 1);
+});
+
+test("CBC deadline destroys a stalled child process", async t => {
   const calls = transport(t, { bytes: null, stalled: true });
   const errors = [];
   assert.equal(await fetchImageWidth(url, {
@@ -61,16 +74,16 @@ test("CBC deadline destroys a stalled stream and session", async t => {
   }), null);
   assert.deepEqual(errors, ["request_timeout"]);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].stream.destroyed, true);
-  assert.equal(calls[0].client.destroyed, true);
+  assert.equal(calls[0].child.stdout.destroyed, true);
+  assert.equal(calls[0].child.killed, true);
 });
 
 test("CBC ignores bytes beyond the requested range", async t => {
   const calls = transport(t, { bytes: Buffer.concat([Buffer.alloc(65536), jpeg]), stalled: true });
   assert.equal(await fetchImageWidth(url, { resolveHostname: publicDns, imageTimeoutMs: 100 }), null);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].stream.destroyed, true);
-  assert.equal(calls[0].client.destroyed, true);
+  assert.equal(calls[0].child.stdout.destroyed, true);
+  assert.equal(calls[0].child.killed, true);
 });
 
 for (const status of [403, 429, 302]) {
@@ -82,17 +95,15 @@ for (const status of [403, 429, 302]) {
     }), null);
     assert.deepEqual(errors, [{ reason: "http_status", status }]);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].stream.destroyed, true);
-    assert.equal(calls[0].client.destroyed, true);
+    assert.equal(calls[0].child.stdout.destroyed, true);
+    assert.equal(calls[0].child.killed, true);
   });
 }
 
 test("CBC private DNS is blocked before connecting", async t => {
   const calls = transport(t);
-  const connect = http2.connect;
   assert.equal(await fetchImageWidth(url, {
     resolveHostname: async () => [{ address: "10.0.0.1", family: 4 }], imageTimeoutMs: 100,
   }), null);
-  assert.equal(connect.mock.callCount(), 0);
   assert.equal(calls.length, 0);
 });
