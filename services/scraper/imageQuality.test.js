@@ -609,6 +609,63 @@ test("scheduled CBC checks keep the preview until the exact feed image can be me
   }
 });
 
+test("scheduled CBC article matches preserve the preview when the width connection fails", async () => {
+  const url = "https://www.cbc.ca/news/world/story-9.1234567";
+  const cover = "https://i.cbc.ca/ais/12345678-abcd-1234-abcd-123456789abc,12345/full/max/0/default.jpg?im=Crop%2Crect%3D%280%2C0%2C1280%2C720%29%3B";
+  const article = `<link rel="canonical" href="${url}"><meta property="og:image" content="${cover}Resize%3D620">
+    <img data-cy="leadmedia-story-img" src="${cover}">`;
+  const disconnected = { reason: "fetch_error", widthOutcome: "connect", noResponse: true };
+  for (const [html, failure, source, candidate] of [
+    [article, disconnected, "cbc_article", cover],
+    [article.replaceAll("12345678-abcd-1234-abcd-123456789abc", "1.1234567"), disconnected,
+      "cbc_article", cover.replace("12345678-abcd-1234-abcd-123456789abc", "1.1234567")],
+    [article, { reason: "http_status", status: 403 }, "cbc_article", undefined],
+    [article, { reason: "fetch_error", widthOutcome: "certificate" }, "cbc_article", undefined],
+    [article, { reason: "fetch_error", widthOutcome: "response" }, "cbc_article", undefined],
+    [article.replace("story-9", "other-9"), disconnected, "unverified", undefined],
+    [article.replace("12345678", "11111111"), disconnected, "unverified", undefined],
+    [article.replace("leadmedia-story-img", "related"), disconnected, "unverified", undefined],
+    [article.replaceAll("i.cbc.ca", "i.cbc.ca.example.org"), disconnected, "unverified", undefined],
+    [article + `<img data-cy="leadmedia-story-img" src="${cover}">`, disconnected, "unverified", undefined],
+  ]) {
+    const stored = record({ domain: "cbc.ca", sub: "worldnews", url });
+    const requests = [];
+    const events = [];
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: stored }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now,
+      logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+      imageSourceImpl: (post, options) => imageSource(post, {
+        ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: async link => {
+          requests.push(link);
+          return { ok: true, status: 200, headers: new Headers({ "content-type": link === url ? "text/html" : "application/xml" }),
+            text: async () => link === url ? html : "<rss><channel/></rss>" };
+        },
+      }),
+      fetchImageWidthImpl: async (image, options) => {
+        if (candidate) assert.equal(image, candidate);
+        options.onImageFailure(failure);
+        return null;
+      },
+    });
+    await handler({ subreddit: "worldnews", scheduled: true });
+    assert.deepEqual(requests, ["https://rss.cbc.ca/lineup/world.xml", url]);
+    assert.equal(stored.thumbnail, small);
+    assert.equal(stored.thumbnailCandidate, candidate);
+    assert.equal(stored.thumbnailMeasuredWidth, null);
+    const eventType = candidate ? "POST_IMAGE_BACKFILL_BROWSER_CHECK" : "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED";
+    const diagnostic = events.find(event => event.eventType === eventType);
+    assert.equal(diagnostic.imageSource, source);
+    assert.equal(diagnostic.noResponse, Boolean(failure.noResponse));
+    assert.equal(diagnostic.widthOutcome, failure.widthOutcome || "response");
+    const job = events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED");
+    assert.equal(job.publisherLookups, 2);
+    assert.equal(job.publisherImageChecks, 1);
+    assert.equal(job.risingNavigations, 1);
+  }
+});
+
 test("later snapshots retain a measured publisher cover until a wider preview arrives", async () => {
   const stored = record();
   const cover = "https://cdn.example/photo.jpg";

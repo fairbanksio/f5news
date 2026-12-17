@@ -316,12 +316,12 @@ async function verifySessionDiagnostics({ invoke, publicKey, readRuntimeEvents, 
 
 function readCoverEvents() {
   return readLogEvents(Date.now() - 2 * 60 * 60 * 1000,
-    "?POST_IMAGE_BACKFILL_CANDIDATE_REJECTED ?POST_IMAGE_BACKFILL_MISSING ?POST_IMAGE_BACKFILL_ERROR ?POST_IMAGE_UPDATE_ERROR");
+    "?POST_IMAGE_BACKFILL_BROWSER_CHECK ?POST_IMAGE_BACKFILL_CANDIDATE_REJECTED ?POST_IMAGE_BACKFILL_MISSING ?POST_IMAGE_BACKFILL_ERROR ?POST_IMAGE_UPDATE_ERROR");
 }
 
 function coverDiagnostics(events, subreddit) {
   const records = [];
-  const types = ["POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", "POST_IMAGE_BACKFILL_MISSING", "POST_IMAGE_BACKFILL_ERROR", "POST_IMAGE_UPDATE_ERROR"];
+  const types = ["POST_IMAGE_BACKFILL_BROWSER_CHECK", "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", "POST_IMAGE_BACKFILL_MISSING", "POST_IMAGE_BACKFILL_ERROR", "POST_IMAGE_UPDATE_ERROR"];
   const reasons = ["image_width_unavailable", "image_not_larger", "request_timeout", "fetch_error", "http_status",
     "unsafe_url", "no_meta_image", "non_html_response", "body_read_timeout", "body_read_error"];
   const width = value => Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : null;
@@ -338,6 +338,12 @@ function coverDiagnostics(events, subreddit) {
         reason: reasons.includes(reason) ? reason : null,
         status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
         priorWidth: width(entry.priorWidth), imageWidth: width(entry.imageWidth),
+        ...(["POST_IMAGE_BACKFILL_BROWSER_CHECK", "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED"].includes(entry.eventType) ? {
+          ...(["cbc_rss", "cbc_article", "unverified"].includes(entry.imageSource) ? { imageSource: entry.imageSource } : {}),
+          ...(typeof entry.noResponse === "boolean" ? { noResponse: entry.noResponse } : {}),
+          ...(["connect", "timeout", "certificate", "response", "transport", "process", "measured", "unknown"].includes(entry.widthOutcome)
+            ? { widthOutcome: entry.widthOutcome } : {}),
+        } : {}),
       });
     }
   }

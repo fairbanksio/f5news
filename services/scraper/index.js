@@ -278,7 +278,7 @@ const dependencyFailed = (diagnostics) => diagnostics.failures.some((failure) =>
   ["http_status", "request_timeout", "empty_response", "body_read_error", "body_read_timeout", "fetch_error", "redirect_missing_location", "too_many_redirects"].includes(failure.reason)
 );
 
-const resolvePostImage = async (post, subreddit, operation, metrics, imageSourceImpl, logger, secrets = [], { deadline, job, publisherOnly = false, takePublisherRequest, onCbcFeedImage } = {}) => {
+const resolvePostImage = async (post, subreddit, operation, metrics, imageSourceImpl, logger, secrets = [], { deadline, job, publisherOnly = false, takePublisherRequest, onCbcImage } = {}) => {
   if (deadline && deadline - Date.now() < 6000) {
     if (job) job.optionalImagesDeferred = true;
     return "";
@@ -305,7 +305,7 @@ const resolvePostImage = async (post, subreddit, operation, metrics, imageSource
     thumbnail = await imageSourceImpl(post, { ...diagnostics.options, preferArticleImage: operation === "scrape" || isSmallRedditThumbnail(post.thumbnail),
       ...(deadline ? { timeoutMs: publisherOnly ? 2000 : 1000, maxTransientRetries: 0, maxRedirects: 1 } : {}),
       ...(publisherOnly ? { publisherOnly } : {}),
-      ...(takePublisherRequest ? { allowRssFallback: false, takePublisherRequest, onCbcFeedImage } : {}) });
+      ...(takePublisherRequest ? { allowRssFallback: false, takePublisherRequest, onCbcImage } : {}) });
   } catch (error) {
     resolutionError = error;
     if (publisherOnly) thumbnail = "";
@@ -399,9 +399,9 @@ const backfillMissingPostImages = async (
       publisherRequestBudget.remaining -= 1;
       return true;
     });
-    let cbcFeedImage;
+    let cbcImage;
     const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, imageSourceImpl, logger, redactionValues, {
-      deadline, job, publisherOnly, takePublisherRequest, onCbcFeedImage: image => { cbcFeedImage = image; },
+      deadline, job, publisherOnly, takePublisherRequest, onCbcImage: (url, source) => { cbcImage = { url, source }; },
     });
     if (deferred) return;
     if (qualityCheck || publisherOnly) {
@@ -414,9 +414,15 @@ const backfillMissingPostImages = async (
           publisherRequestBudget.remainingImageChecks -= 1;
         }
         let widthFailure;
-        const onImageFailure = ({ reason, status, noResponse }) => {
+        let noResponse = false;
+        let widthOutcome = "unknown";
+        const onImageFailure = ({ reason, status, noResponse: disconnected, widthOutcome: outcome }) => {
+          noResponse = disconnected === true;
+          if (["connect", "timeout", "certificate", "response", "transport", "process"].includes(outcome)) widthOutcome = outcome;
+          else if (reason === "request_timeout") widthOutcome = "timeout";
+          else if (status) widthOutcome = "response";
           if (noResponse && !status && ["request_timeout", "fetch_error"].includes(reason) &&
-              qualityCheck && thumbnail === cbcFeedImage && priorWidth <= 320) thumbnailCandidate = thumbnail;
+              qualityCheck && thumbnail === cbcImage?.url && priorWidth <= 320) thumbnailCandidate = thumbnail;
           if (["request_timeout", "fetch_error", "http_status"].includes(reason)) {
             widthFailure = { reason, ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}) };
           }
@@ -432,6 +438,10 @@ const backfillMissingPostImages = async (
             subreddit, domain: getPostDomain(post), postId: getPostId(post),
             reason: imageWidth === null ? widthFailure?.reason || "image_width_unavailable" : "image_not_larger",
             ...(widthFailure ? { imageResolutionFailures: [widthFailure] } : {}),
+            ...(getPostDomain(post) === "cbc.ca" ? {
+              imageSource: thumbnail === cbcImage?.url ? cbcImage.source : "unverified",
+              noResponse, widthOutcome: imageWidth === null ? widthOutcome : "measured",
+            } : {}),
             priorWidth, imageWidth,
           });
         }
