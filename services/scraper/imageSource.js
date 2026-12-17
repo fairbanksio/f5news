@@ -1165,13 +1165,17 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
   const operation = async () => {
     if (!(await isSafeHttpUrl(url, { resolveHostname })) || controller.signal.aborted) return null;
     const response = await fetchImpl(url, {
-      headers: {
+      ...(feed.redirectOnly ? { method: "HEAD" } : {}),
+      headers: feed.redirectOnly ? {} : {
         Accept: feed.json ? "application/json" : url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
         ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
     });
     try {
+      if (feed.redirectOnly) {
+        return [301, 302, 303, 307, 308].includes(response.status) ? getHeader(response, "location") : null;
+      }
       const type = getHeader(response, "content-type");
       const expected = feed.json ? /^application\/json(?:;|$)/i : /\b(?:rss\+xml|xml)\b/i;
       if (!response.ok || !expected.test(type)) return null;
@@ -1203,6 +1207,10 @@ const cachedPublisherFeed = async (feed, ttlMs, options, timeoutMs) => {
     if (options.takePublisherRequest && !options.takePublisherRequest()) return null;
     const resolveHostname = options.resolveHostname || dns.lookup;
     entry = { expiresAt: startedAt + ttlMs, result: fetchPublisherFeed(feed, fetchImpl, resolveHostname, timeoutMs) };
+    // Short links vary by story. Retire expired keys on cache misses.
+    for (const [key, value] of cache) {
+      if (value.expiresAt <= startedAt) cache.delete(key);
+    }
     cache.set(url, entry);
   }
   return withTimeout(entry.result, timeoutMs, () => {});

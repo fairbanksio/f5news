@@ -46,15 +46,22 @@ const findCover = async (path, load) => {
 
   const matches = (await load(cards))?.filter(({ post }) => {
     const card = post.embed.external;
-    return clean(card?.title) === story.title && clean(card.description) === story.summary &&
+    return clean(card?.title) && clean(card.description) === story.summary &&
       Math.abs(Date.parse(post.record?.createdAt) - story.date) <= 48 * 60 * 60 * 1000;
   });
   if (matches?.length !== 1) return "";
   const { embed, record } = matches[0].post;
-  const { thumb, uri } = embed.external;
+  const { thumb, uri, title } = embed.external;
   const cid = record.embed?.external?.thumb?.ref?.$link;
-  if (articlePath(uri) !== path && !/^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/.test(uri)) return "";
-  return typeof cid === "string" && /^b[a-z2-7]+$/.test(cid) && thumb === thumbPrefix + cid ? thumb : "";
+  if (typeof cid !== "string" || !/^b[a-z2-7]+$/.test(cid) || thumb !== thumbPrefix + cid) return "";
+  if (articlePath(uri) === path) return thumb;
+  if (typeof uri !== "string" || !/^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/.test(uri)) return "";
+  if (clean(title) === story.title) return thumb;
+
+  // An edited headline needs proof of the exact destination. Never follow the redirect.
+  if (record.embed.external.uri !== uri || items.some(entry => entry !== story && entry.summary === story.summary)) return "";
+  const destination = await load({ url: uri, redirectOnly: true });
+  return articlePath(destination) === path ? thumb : "";
 };
 
 module.exports = { articlePath, findCover };
