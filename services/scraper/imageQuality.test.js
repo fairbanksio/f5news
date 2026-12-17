@@ -496,10 +496,11 @@ test("a redirect uses the second publisher lookup and leaves the next article el
 
 test("scheduled cover repairs compare measured width with the current preview", async () => {
   const cover = "https://publisher.example/cover.jpg?width=320";
-  for (const [width, upgraded, reason] of [
+  for (const [width, upgraded, reason, failure] of [
     [320, true, undefined],
     [140, false, "image_not_larger"],
     [null, false, "image_width_unavailable"],
+    [null, false, "http_status", { reason: "http_status", status: 403 }],
   ]) {
     const stored = record();
     const events = [];
@@ -513,7 +514,11 @@ test("scheduled cover repairs compare measured width with the current preview", 
       mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now,
       logger: { ...logger, log: line => events.push(JSON.parse(line)) },
       imageSourceImpl: async (_post, { takePublisherRequest }) => takePublisherRequest() ? cover : "",
-      fetchImageWidthImpl: async () => { checks += 1; return width; },
+      fetchImageWidthImpl: async (_url, options) => {
+        checks += 1;
+        if (failure) options.onImageFailure({ ...failure, details: "discard" });
+        return width;
+      },
     });
     await handler({ subreddit: "politics", scheduled: true });
     assert.equal(stored.thumbnail, upgraded ? cover : small);
@@ -524,6 +529,7 @@ test("scheduled cover repairs compare measured width with the current preview", 
     if (rejected) {
       assert.equal(rejected.priorWidth, 140);
       assert.equal(rejected.imageWidth, width);
+      assert.deepEqual(rejected.imageResolutionFailures, failure ? [failure] : undefined);
     }
     const completed = events.find(({ eventType }) => eventType === "SCRAPER_JOB_COMPLETED");
     assert.equal(completed.publisherLookups, 1);
