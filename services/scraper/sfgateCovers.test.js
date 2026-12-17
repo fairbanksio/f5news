@@ -15,7 +15,7 @@ const card = () => ({
     author: { handle: "sfgate.com", did },
     record: {
       createdAt: "2026-12-16T19:30:00Z",
-      embed: { external: { thumb: { ref: { $link: "bafytest" } } } },
+      embed: { external: { uri: "https://bit.ly/abc123", thumb: { ref: { $link: "bafytest" } } } },
     },
     embed: {
       $type: "app.bsky.embed.external#view",
@@ -24,7 +24,7 @@ const card = () => ({
   },
 });
 
-function setup({ items = item, feed = [card()], budget = 2, status = 200 } = {}) {
+function setup({ items = item, feed = [card()], budget = 2, status = 200, location = article, redirectStatus = 301 } = {}) {
   const requests = [];
   const options = {
     publisherOnly: true, takePublisherRequest: () => requests.length < budget,
@@ -32,6 +32,10 @@ function setup({ items = item, feed = [card()], budget = 2, status = 200 } = {})
     fetchImpl: async (url, request) => {
       requests.push(url);
       assert.equal(request.redirect, "manual");
+      if (url === "https://bit.ly/abc123") {
+        assert.equal(request.method, "HEAD");
+        return { status: redirectStatus, headers: new Headers({ location }) };
+      }
       const json = url === social;
       return {
         ok: status === 200, status, headers: new Headers({ "content-type": json ? "application/json" : "text/xml" }),
@@ -82,4 +86,41 @@ test("SFGate rejects ambiguous, unrelated, stale and untrusted social cards", as
     assert.equal(await setup({ feed: [entry] }).resolve(article), "");
   }
   assert.equal(await setup({ feed: [card(), card()] }).resolve(article), "");
+});
+
+test("SFGate verifies edited headlines against the exact destination and caches the result", async () => {
+  const items = item.replace("Example headline", "Revised headline");
+  const { requests, resolve } = setup({ items, budget: 3, location: article + "?utm_source=social" });
+  assert.equal(await resolve(article), thumb);
+  assert.equal(await resolve(article), thumb);
+  assert.deepEqual(requests, [rss, social, "https://bit.ly/abc123"]);
+
+  const direct = card();
+  direct.post.embed.external.uri = article;
+  const exact = setup({ items, feed: [direct] });
+  assert.equal(await exact.resolve(article), thumb);
+  assert.deepEqual(exact.requests, [rss, social]);
+});
+
+test("SFGate skips edited headlines when the link cannot prove the article within budget", async () => {
+  const items = item.replace("Example headline", "Revised headline");
+  const changed = card();
+  changed.post.record.embed.external.uri = "https://bit.ly/other";
+  for (const options of [
+    { budget: 2 }, { feed: [changed] }, { feed: [card(), card()] },
+    { items: items + item.replace("123.php", "456.php").replace("article123", "article456") },
+  ]) {
+    const { requests, resolve } = setup({ items, budget: 3, ...options });
+    assert.equal(await resolve(article), "");
+    assert.deepEqual(requests, [rss, social]);
+  }
+  for (const options of [
+    { location: article.replace("123", "456") }, { location: "https://bit.ly/other" },
+    { location: article.replace("sfgate.com", "sfgate.com.example") },
+    { location: "" }, { redirectStatus: 200 }, { redirectStatus: 429 },
+  ]) {
+    const { requests, resolve } = setup({ items, budget: 3, ...options });
+    assert.equal(await resolve(article), "");
+    assert.deepEqual(requests, [rss, social, "https://bit.ly/abc123"]);
+  }
 });
