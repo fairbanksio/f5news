@@ -24,6 +24,9 @@ for (const [name, url, feed, image, imageMarkup] of [
   ["The Intercept", interceptArticle, "https://theintercept.com/feed/", interceptImage,
     `<media:content url='${interceptImage}' width='1600' height='800' />
      <media:content url="${interceptImage.replace("photo", "related")}" medium="image" width="2400" height="1200" />`],
+  ["CBC World", "https://www.cbc.ca/news/world/example-9.1234567",
+    "https://rss.cbc.ca/lineup/world.xml", "https://i.cbc.ca/ais/world.jpg",
+    '<description><![CDATA[<img src="https://i.cbc.ca/ais/world.jpg" width="620" height="349"/>]]></description>'],
   ["CBC Investigates", "https://www.cbc.ca/news/investigates/example-9.1234567",
     "https://rss.cbc.ca/lineup/health.xml", "https://i.cbc.ca/ais/cover.jpg",
     '<description><![CDATA[<img src="https://i.cbc.ca/ais/cover.jpg" width="620" height="349"/>]]></description>'],
@@ -212,7 +215,7 @@ test("The Atlantic matches the exact Atom article and caches its publisher image
   assert.equal(budget, 0);
 });
 
-for (const section of ["canada/british-columbia", "politics", "business", "investigates"]) {
+for (const section of ["canada/british-columbia", "politics", "business", "investigates", "world"]) {
   for (const [callerTimeout, expectedTimeout] of [[undefined, 2000], [5000, 2000], [750, 750]]) {
     test(`CBC ${section} caps RSS timers at ${expectedTimeout}ms with caller timeout ${callerTimeout}`, async (t) => {
       const article = `https://www.cbc.ca/news/${section}/story-9.1234567`;
