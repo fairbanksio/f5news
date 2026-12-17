@@ -405,6 +405,32 @@ for (const subreddit of ["politics", "worldnews"]) {
   });
 }
 
+for (const sub of ["news", "worldnews", "politics"]) {
+  test(`scheduled ${sub} respects the cover cooldown across hourly boundaries`, async () => {
+    let current = now;
+    const posts = ["19:00:50.000", "19:01:00.000", "19:59:59.999"].map((time, index) => record({
+      sub, _id: String(index), url: `https://publisher.example/${index}`,
+      created_utc: now.getTime() / 1000 - 7200, thumbnailQualityCheckedAt: new Date(`2026-11-06T${time}Z`),
+    }));
+    const attempts = [];
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => current, logger,
+      imageSourceImpl: async (post, { takePublisherRequest }) => {
+        if (takePublisherRequest()) attempts.push(post._id);
+        return "";
+      },
+    });
+    await handler({ subreddit: sub, scheduled: true });
+    assert.deepEqual(attempts, []);
+    current = new Date(now.getTime() + 47_000);
+    await handler({ subreddit: sub, scheduled: true });
+    await handler({ subreddit: sub, scheduled: true });
+    assert.deepEqual(attempts, sub === "politics" ? [] : ["0"]);
+    if (sub !== "politics") assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), current.getTime());
+  });
+}
+
 test("scheduled retries yield to ABC stories that have waited longer without a check", async () => {
   const sub = "news";
   const seconds = now.getTime() / 1000;
