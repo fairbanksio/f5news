@@ -172,13 +172,16 @@ const missingThumbnailFilter = () => ({
 const findMissingThumbnailPosts = async (
   newPostModel,
   subreddit,
-  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, useWaitOrder = false, limit } = {}
+  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, useWaitOrder = false, hourly = false, limit } = {}
 ) => {
   const currentTime = now().getTime();
   const createdAfter = Math.floor(currentTime / 1000) - lookbackSeconds;
+  // An hourly run can finish a few seconds earlier than the previous one.
+  const cutoff = currentTime - IMAGE_QUALITY_CHECK_INTERVAL_MS;
+  const checkedBefore = hourly ? Math.ceil(cutoff / 60_000) * 60_000 : cutoff;
   const qualityCooldown = { $or: [
     { thumbnailQualityCheckedAt: { $exists: false } },
-    { thumbnailQualityCheckedAt: { $lt: new Date(currentTime - IMAGE_QUALITY_CHECK_INTERVAL_MS) } },
+    { thumbnailQualityCheckedAt: { $lt: new Date(checkedBefore) } },
   ] };
   const filter = {
     sub: subreddit,
@@ -358,7 +361,8 @@ const backfillMissingPostImages = async (
   let posts;
   try {
     posts = await findMissingThumbnailPosts(newPostModel, subreddit, {
-      now, deadline, publisherOnly, publisherTarget, useWaitOrder: Boolean(publisherRequestBudget), limit,
+      now, deadline, publisherOnly, publisherTarget, limit,
+      useWaitOrder: Boolean(publisherRequestBudget), hourly: publisherRequestBudget?.hourly,
     });
   } catch (error) {
     logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "backfill_query", ...errorFields(error, redactionValues) });
@@ -583,6 +587,7 @@ const repairScheduledCovers = async (feeds, dependencies, deadline) => {
   const limit = hourly ? HOURLY_PUBLISHER_LOOKUP_LIMIT : SCHEDULED_PUBLISHER_LOOKUP_LIMIT;
   const publishers = new Map();
   const publisherRequestBudget = {
+    hourly,
     remaining: limit,
     remainingImageChecks: limit,
     usageFor(articleUrl) {
