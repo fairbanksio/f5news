@@ -820,3 +820,29 @@ test("production OAuth probe invokes only the diagnostic and prints no credentia
   assert.deepEqual(result, { eventType: "REDDIT_OAUTH_PROBE", stage: "listing", outcome: "success",
     tokenStatus: 200, listingStatus: 200, postCount: 1 });
 });
+
+test("cover diagnostics encrypt only the selected feed's bounded failure fields without invoking Lambda", async () => {
+  const env = { F5_PROBE_DIAGNOSTICS: "covers", F5_PROBE_SUBREDDIT: "worldnews", F5_PROBE_DIAGNOSTICS_KEY: diagnosticPublicKey };
+  const logs = [];
+  const event = (fields) => ({ timestamp: 123, message: JSON.stringify({ message: JSON.stringify({
+    subreddit: "worldnews", domain: "publisher.example", eventType: "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED",
+    postId: "private", postUrl: "private", ...fields,
+  }) }) });
+  const result = await runVerification({
+    env, invoke: assert.fail, emit: line => logs.push(line),
+    readCovers: async () => [event({ subreddit: "news" }), event({ eventType: "SCRAPER_JOB_FAILED" }),
+      event({ priorWidth: 140, reason: "image_width_unavailable" }),
+      event({ eventType: "POST_IMAGE_BACKFILL_MISSING", imageResolutionFailures: [{ reason: "http_status", status: 403, url: "private" }] })],
+  });
+  assert.equal(result.eventType, "COVER_DIAGNOSTICS_ENCRYPTED");
+  assert.deepEqual(logs, [JSON.stringify(result)]);
+  assert.ok(!logs[0].includes("publisher.example"));
+  assert.deepEqual(decryptDiagnostics(result), { subreddit: "worldnews", records: [
+    { timestamp: 123, domain: "publisher.example", type: "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED",
+      priorWidth: 140, imageWidth: null, reason: "image_width_unavailable", status: null },
+    { timestamp: 123, domain: "publisher.example", type: "POST_IMAGE_BACKFILL_MISSING",
+      priorWidth: null, imageWidth: null, reason: "http_status", status: 403 },
+  ] });
+  await assert.rejects(runVerification({ env: { ...env, F5_PROBE_DIAGNOSTICS_KEY: "" },
+    invoke: assert.fail, readCovers: assert.fail, emit: assert.fail }), /RSA public key/);
+});
