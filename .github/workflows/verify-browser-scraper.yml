@@ -11,6 +11,7 @@ on:
           - 'false'
           - 'true'
           - oauth
+          - covers
       challenge_screenshot:
         description: Capture one encrypted image if the Politics listing shows a challenge
         type: boolean
