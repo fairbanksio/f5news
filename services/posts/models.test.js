@@ -23,3 +23,16 @@ test("thumbnail quality metadata is excluded from ordinary post queries", () => 
   assert.equal(Post.schema.path("thumbnailQualityCheckedAt").options.select, false);
   assert.equal(Post.schema.path("thumbnailMeasuredWidth").options.select, false);
 });
+
+test("optional thumbnail candidates remain public alongside the original thumbnail", () => {
+  const Post = require("./models/post");
+  const thumbnail = "https://external-preview.redd.it/cover.jpg?width=140";
+  const thumbnailCandidate = "https://i.cbc.ca/ais/example/full/max/0/default.jpg";
+  const post = new Post({ thumbnail, thumbnailCandidate });
+  assert.equal(post.toObject().thumbnail, thumbnail);
+  assert.equal(post.toObject().thumbnailCandidate, thumbnailCandidate);
+  assert.equal(new Post({ thumbnail }).thumbnailCandidate, undefined);
+  assert.notEqual(Post.schema.path("thumbnailCandidate").options.select, false);
+  assert.equal(Post.schema.path("thumbnailMeasuredWidth").options.select, false);
+  assert.equal(Post.schema.path("thumbnailQualityCheckedAt").options.select, false);
+});

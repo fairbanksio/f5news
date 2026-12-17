@@ -432,3 +432,78 @@ test('preserves video previews after the Chakra migration', () => {
   fireEvent.click(screen.getByRole('button', { name: /preview video/i }));
   expect(setModalData).toHaveBeenCalledWith(videoPost);
 });
+
+describe('CBC article cover candidate', () => {
+  const candidate = 'https://i.cbc.ca/ais/12345678-1234-1234-1234-123456789abc,123456/full/max/0/default.jpg?im=Crop%3B';
+  const cbcPost = { ...post, domain: 'cbc.ca', url: 'https://www.cbc.ca/news/world/example-story-1.1234567',
+    thumbnail: 'https://external-preview.redd.it/example.jpg?width=140&height=78', thumbnailCandidate: candidate };
+
+  test.each([140, 320])('tries the candidate before a %i px preview and keeps a full-size photo', width => {
+    render(<PostCard post={{ ...cbcPost, thumbnail: `https://external-preview.redd.it/example.jpg?width=${width}` }} elId={0} />);
+    const image = screen.getByRole('img');
+    expect(image).toHaveAttribute('src', candidate);
+    Object.defineProperties(image, { naturalWidth: { value: 321 }, naturalHeight: { value: 64 } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', candidate);
+    expect(window.getComputedStyle(image).objectFit).toBe('cover');
+  });
+
+  test.each([[140, 78], [320, 200], [1200, 63]])('returns to the original for a decoded %ix%i candidate', (width, height) => {
+    render(<PostCard post={cbcPost} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: width, configurable: true }, naturalHeight: { value: height, configurable: true } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', cbcPost.thumbnail);
+    Object.defineProperties(image, { naturalWidth: { value: 140, configurable: true }, naturalHeight: { value: 78, configurable: true } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', cbcPost.thumbnail);
+  });
+
+  test('uses the original after an error, then the existing placeholder if that fails', () => {
+    render(<PostCard post={cbcPost} elId={0} />);
+    const image = screen.getByRole('img');
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', cbcPost.thumbnail);
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', placeholderSrc);
+  });
+
+  test.each([
+    null, '', 'not-a-url', candidate.replace('https:', 'http:'),
+    candidate.replace('i.cbc.ca', 'i.cbc.ca.example.org'), candidate.replace('i.cbc.ca', 'www.cbc.ca'),
+    candidate.replace('i.cbc.ca', 'user:pass@i.cbc.ca'), candidate.replace('i.cbc.ca', 'i.cbc.ca:8443'),
+    candidate.replace('12345678-1234-1234-1234-123456789abc', 'example'), candidate.replace(',123456/', ',abc/'),
+    candidate.replace('/full/max/0/', '/full/320/0/'), candidate.replace('default.jpg', 'default.png'),
+    candidate.replace('?im=Crop%3B', ''), candidate.replace('?im=Crop%3B', '?im='),
+    `${candidate}&extra=1`, `${candidate}&im=other`, `${candidate}#fragment`,
+  ])('ignores an invalid candidate: %s', thumbnailCandidate => {
+    render(<PostCard post={{ ...cbcPost, thumbnailCandidate }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', cbcPost.thumbnail);
+  });
+
+  test.each([
+    { url: 'https://cbc.ca.example.org/news/world/example-1.1234567' },
+    { url: 'https://example.org/story', domain: 'cbc.ca' }, { url: 'https://www.cbc.ca/news/' },
+    { url: 'https://user:pass@www.cbc.ca/news/world/example-1.1234567' },
+    { url: 'https://www.cbc.ca:8443/news/world/example-1.1234567' },
+    { thumbnail: post.thumbnail }, { thumbnail: 'https://external-preview.redd.it/example.jpg?width=321' },
+    { thumbnail: null },
+  ])('keeps existing behavior for an ineligible post: %j', change => {
+    const changedPost = { ...cbcPost, ...change };
+    render(<PostCard post={changedPost} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', changedPost.thumbnail || placeholderSrc);
+  });
+
+  test('restarts the source chain when a candidate changes or is removed', () => {
+    const { rerender } = render(<PostCard post={cbcPost} elId={0} />);
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.getByRole('img')).toHaveAttribute('src', cbcPost.thumbnail);
+    const nextCandidate = candidate.replace(',123456/', ',654321/');
+    rerender(<PostCard post={{ ...cbcPost, thumbnailCandidate: nextCandidate }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', nextCandidate);
+    rerender(<PostCard post={{ ...cbcPost, thumbnailCandidate: null }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', cbcPost.thumbnail);
+    rerender(<PostCard post={cbcPost} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', candidate);
+  });
+});

@@ -47,6 +47,24 @@ const isSmallPreview = thumbnail => {
   return width > 0 && width <= 320;
 };
 
+const getCbcThumbnailCandidate = (post, thumbnail) => {
+  if (!post.thumbnailCandidate || !thumbnail || !isSmallPreview(thumbnail)) return null;
+  try {
+    const article = new URL(post.url);
+    const candidate = new URL(post.thumbnailCandidate);
+    if (article.protocol !== 'https:' || article.username || article.password || article.port ||
+        !['cbc.ca', 'www.cbc.ca'].includes(article.hostname) ||
+        !/^\/news\/[a-z0-9/-]+-\d+\.\d+\/?$/.test(article.pathname)) return null;
+    if (candidate.protocol !== 'https:' || candidate.hostname !== 'i.cbc.ca' ||
+        candidate.username || candidate.password || candidate.port || candidate.hash ||
+        !/^\/ais\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12},\d+\/full\/max\/0\/default\.jpg$/i.test(candidate.pathname) ||
+        [...candidate.searchParams.keys()].length !== 1 || !candidate.searchParams.get('im')) return null;
+    return candidate.href;
+  } catch {
+    return null;
+  }
+};
+
 const isTechdirtPlaceholder = thumbnail => {
   const url = new URL(thumbnail);
   return isSmallPreview(thumbnail) ||
@@ -81,12 +99,13 @@ const PostThumbnail = ({ post, height }) => {
   const publisherFallback = getPublisherFallback(post);
   const thumbnail = getThumbnailSrc(post.thumbnail);
   const articleSource = thumbnail && !publisherFallback?.isPlaceholder?.(thumbnail) ? thumbnail : null;
-  const sources = [...new Set([articleSource, publisherFallback?.src, placeholderSrc].filter(Boolean))];
+  const candidate = getCbcThumbnailCandidate(post, thumbnail);
+  const sources = [...new Set([candidate, articleSource, publisherFallback?.src, placeholderSrc].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
   const source = sources[sourceIndex];
   const isPublisherFallback = source === publisherFallback?.src;
   const isLogo = isPublisherFallback && publisherFallback.isLogo !== false;
-  const minArticleWidth = publisherFallback?.minArticleWidth ?? 128;
+  const minArticleWidth = source === candidate ? 321 : publisherFallback?.minArticleWidth ?? 128;
   const advanceSource = () => setSourceIndex(Math.min(sourceIndex + 1, sources.length - 1));
 
   return (
@@ -359,7 +378,7 @@ export const PostCard = ({post, elId}) => {
         onClick={() => trackSelection('reddit_comments')}
       >
         <PostThumbnail
-          key={JSON.stringify([post.url, post.domain, post.thumbnail])}
+          key={JSON.stringify([post.url, post.domain, post.thumbnail, post.thumbnailCandidate])}
           post={post}
           height={imageHeight}
         />
