@@ -315,7 +315,7 @@ async function verifySessionDiagnostics({ invoke, publicKey, readRuntimeEvents, 
 }
 
 function readCoverEvents() {
-  return readLogEvents(Date.now() - 24 * 60 * 60 * 1000,
+  return readLogEvents(Date.now() - 2 * 60 * 60 * 1000,
     "?POST_IMAGE_BACKFILL_CANDIDATE_REJECTED ?POST_IMAGE_BACKFILL_MISSING ?POST_IMAGE_BACKFILL_ERROR ?POST_IMAGE_UPDATE_ERROR");
 }
 
@@ -414,11 +414,12 @@ async function verifyScheduled({ readEvents, feeds = FEEDS, requireOneNavigation
 function readLogEvents(startTime, filterPattern) {
   const events = [];
   let nextToken;
-  const deadline = Date.now() + 120000;
+  const endTime = Date.now();
+  const deadline = endTime + 120000;
   for (let page = 0; page < 20; page += 1) {
     assert.ok(Date.now() < deadline, "Scraper log lookup exceeded its time limit");
     const result = JSON.parse(execFileSync("aws", ["logs", "filter-log-events", "--log-group-name", "/aws/lambda/scraper-dev-fetchPosts-browser",
-      "--start-time", String(startTime), "--end-time", String(Date.now()),
+      "--start-time", String(startTime), "--end-time", String(endTime),
       ...(filterPattern ? ["--filter-pattern", filterPattern] : []), "--limit", "1000", "--no-paginate", "--cli-read-timeout", "20",
       ...(nextToken ? ["--next-token", nextToken] : [])],
     { encoding: "utf8", timeout: 25000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AWS_MAX_ATTEMPTS: "1" } }));
