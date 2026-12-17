@@ -846,3 +846,34 @@ test("cover diagnostics encrypt only the selected feed's bounded failure fields 
   await assert.rejects(runVerification({ env: { ...env, F5_PROBE_DIAGNOSTICS_KEY: "" },
     invoke: assert.fail, readCovers: assert.fail, emit: assert.fail }), /RSA public key/);
 });
+
+test("cover diagnostics allowlist CBC candidate provenance and width outcomes", async () => {
+  const env = { F5_PROBE_DIAGNOSTICS: "covers", F5_PROBE_SUBREDDIT: "worldnews", F5_PROBE_DIAGNOSTICS_KEY: diagnosticPublicKey };
+  const outcomes = ["connect", "timeout", "certificate", "response", "transport", "process", "measured", "unknown"];
+  const sources = ["cbc_rss", "cbc_article", "unverified"];
+  const events = outcomes.map((widthOutcome, index) => ({
+    timestamp: 123, message: JSON.stringify({ subreddit: "worldnews", domain: "cbc.ca",
+      eventType: index % 2 ? "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED" : "POST_IMAGE_BACKFILL_BROWSER_CHECK",
+      imageSource: sources[index % sources.length], noResponse: index % 2 === 0, widthOutcome,
+      postId: "private", postUrl: "private", extra: "private" }),
+  }));
+  const invalid = { timestamp: 123, message: JSON.stringify({ subreddit: "worldnews",
+    eventType: "POST_IMAGE_BACKFILL_BROWSER_CHECK", imageSource: "private", noResponse: "true", widthOutcome: "private" }) };
+  const missing = { timestamp: 123, message: JSON.stringify({ subreddit: "worldnews",
+    eventType: "POST_IMAGE_BACKFILL_MISSING", imageSource: "cbc_rss", noResponse: true, widthOutcome: "connect" }) };
+  const result = await runVerification({ env, invoke: assert.fail, emit: () => {}, readCovers: async () => [...events, invalid, missing] });
+  const { records } = decryptDiagnostics(result);
+  assert.equal(records.length, 10);
+  for (let index = 0; index < outcomes.length; index += 1) {
+    assert.deepEqual(records[index], { timestamp: 123, domain: "cbc.ca",
+      type: index % 2 ? "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED" : "POST_IMAGE_BACKFILL_BROWSER_CHECK",
+      priorWidth: null, imageWidth: null, reason: null, status: null,
+      imageSource: sources[index % sources.length], noResponse: index % 2 === 0, widthOutcome: outcomes[index] });
+  }
+  for (const record of records.slice(-2)) {
+    assert.equal(Object.hasOwn(record, "imageSource"), false);
+    assert.equal(Object.hasOwn(record, "noResponse"), false);
+    assert.equal(Object.hasOwn(record, "widthOutcome"), false);
+  }
+  assert.ok(!JSON.stringify(records).includes("private"));
+});

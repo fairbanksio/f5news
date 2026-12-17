@@ -57,7 +57,7 @@ const getCbcThumbnailCandidate = (post, thumbnail) => {
         !/^\/news\/[a-z0-9/-]+-\d+\.\d+\/?$/.test(article.pathname)) return null;
     if (candidate.protocol !== 'https:' || candidate.hostname !== 'i.cbc.ca' ||
         candidate.username || candidate.password || candidate.port || candidate.hash ||
-        !/^\/ais\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12},\d+\/full\/max\/0\/default\.jpg$/i.test(candidate.pathname) ||
+        !/^\/ais\/(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|1\.\d{7}),\d+\/full\/max\/0\/default\.jpg$/i.test(candidate.pathname) ||
         [...candidate.searchParams.keys()].length !== 1 || !candidate.searchParams.get('im')) return null;
     return candidate.href;
   } catch {

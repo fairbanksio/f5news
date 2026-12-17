@@ -448,6 +448,24 @@ describe('CBC article cover candidate', () => {
     expect(window.getComputedStyle(image).objectFit).toBe('cover');
   });
 
+  test('accepts a full-size photo with a legacy numeric CBC ID', () => {
+    const thumbnailCandidate = candidate.replace('12345678-1234-1234-1234-123456789abc,123456', '1.7396992,123456');
+    render(<PostCard post={{ ...cbcPost, thumbnailCandidate }} elId={0} />);
+    const image = screen.getByRole('img');
+    expect(image).toHaveAttribute('src', thumbnailCandidate);
+    Object.defineProperties(image, { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', thumbnailCandidate);
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', cbcPost.thumbnail);
+  });
+
+  test.each(['1.739699,123456', '1.73969922,123456', '2.7396992,123456', '17396992,123456', '1x7396992,123456', '1.739699a,123456', '1.7396992', '1.7396992,', '1.7396992,abc'])('rejects an invalid legacy CBC ID: %s', id => {
+    const thumbnailCandidate = candidate.replace('12345678-1234-1234-1234-123456789abc,123456', id);
+    render(<PostCard post={{ ...cbcPost, thumbnailCandidate }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', cbcPost.thumbnail);
+  });
+
   test.each([[140, 78], [320, 200], [1200, 63]])('returns to the original for a decoded %ix%i candidate', (width, height) => {
     render(<PostCard post={cbcPost} elId={0} />);
     const image = screen.getByRole('img');
