@@ -36,6 +36,9 @@ RUN python3 -m venv /opt/venv \
     && chmod -R a+rX /opt/invisible-browser
 
 FROM base AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && /usr/bin/curl -q --version | grep -qw HTTP2 \
+    && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     _HANDLER=index.fetchPosts LAMBDA_TASK_ROOT=/app/services/scraper \
     PATH=/opt/venv/bin:$PATH HOME=/tmp XDG_CACHE_HOME=/tmp/.cache \
