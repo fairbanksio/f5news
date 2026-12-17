@@ -258,15 +258,34 @@ function summarizeRuntimeEvents(events) {
   return summary;
 }
 
-async function verifySessionDiagnostics({ invoke, publicKey, readRuntimeEvents, emit = console.log } = {}) {
+function diagnosticKey(publicKey) {
   let key;
   try {
-    assert.ok(typeof publicKey === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(publicKey));
+    assert.ok(typeof publicKey === "string" && publicKey.length <= 1200 && /^[A-Za-z0-9+/]+={0,2}$/.test(publicKey));
     key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
     assert.ok(key.asymmetricKeyType === "rsa" && key.asymmetricKeyDetails.modulusLength >= 2048);
   } catch {
-    assert.fail("Session diagnostics requires a base64 DER SPKI RSA public key of at least 2048 bits");
+    assert.fail("Diagnostics require a base64 DER SPKI RSA public key of at least 2048 bits");
   }
+  return key;
+}
+
+function encryptDiagnostics(summary, eventType, key, emit) {
+  const secretKey = randomBytes(32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", secretKey, iv);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(summary), "utf8"), cipher.final()]);
+  const envelope = { eventType, version: 1,
+    wrappedKey: publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, secretKey).toString("base64"),
+    iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64"),
+  };
+  secretKey.fill(0);
+  emit(JSON.stringify(envelope));
+  return envelope;
+}
+
+async function verifySessionDiagnostics({ invoke, publicKey, readRuntimeEvents, emit = console.log } = {}) {
+  const key = diagnosticKey(publicKey);
   const metadata = await invoke({ inspectSession: true });
   assert.ok(!metadata.FunctionError, "Session diagnostics invocation failed; inspect its CloudWatch logs");
   assert.equal(metadata.StatusCode, 200, "Session diagnostics invocation did not succeed");
@@ -292,17 +311,37 @@ async function verifySessionDiagnostics({ invoke, publicKey, readRuntimeEvents, 
     summary.readBackoffSeconds = record.readBackoffSeconds;
   }
   if (readRuntimeEvents) summary.runtimeDiagnostics = summarizeRuntimeEvents(await readRuntimeEvents());
-  const secretKey = randomBytes(32);
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", secretKey, iv);
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(summary), "utf8"), cipher.final()]);
-  const envelope = { eventType: "BROWSER_SESSION_DIAGNOSTICS_ENCRYPTED", version: 1,
-    wrappedKey: publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, secretKey).toString("base64"),
-    iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64"),
-  };
-  secretKey.fill(0);
-  emit(JSON.stringify(envelope));
-  return envelope;
+  return encryptDiagnostics(summary, "BROWSER_SESSION_DIAGNOSTICS_ENCRYPTED", key, emit);
+}
+
+function readCoverEvents() {
+  return readLogEvents(Date.now() - 24 * 60 * 60 * 1000,
+    "?POST_IMAGE_BACKFILL_CANDIDATE_REJECTED ?POST_IMAGE_BACKFILL_MISSING ?POST_IMAGE_BACKFILL_ERROR ?POST_IMAGE_UPDATE_ERROR");
+}
+
+function coverDiagnostics(events, subreddit) {
+  const records = [];
+  const types = ["POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", "POST_IMAGE_BACKFILL_MISSING", "POST_IMAGE_BACKFILL_ERROR", "POST_IMAGE_UPDATE_ERROR"];
+  const reasons = ["image_width_unavailable", "image_not_larger", "request_timeout", "fetch_error", "http_status",
+    "unsafe_url", "no_meta_image", "non_html_response", "body_read_timeout", "body_read_error"];
+  const width = value => Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : null;
+  for (const { timestamp, message } of events) {
+    if (!Number.isSafeInteger(timestamp) || typeof message !== "string") continue;
+    for (const entry of logRecords({ LogResult: Buffer.from(message).toString("base64") })) {
+      if (entry?.subreddit !== subreddit || !types.includes(entry.eventType)) continue;
+      const failure = Array.isArray(entry.imageResolutionFailures) ? entry.imageResolutionFailures.at(-1) : null;
+      const reason = entry.reason || failure?.reason;
+      const status = failure?.status;
+      records.push({
+        timestamp, type: entry.eventType,
+        domain: typeof entry.domain === "string" && /^[a-z0-9.-]{1,100}$/i.test(entry.domain) ? entry.domain : null,
+        reason: reasons.includes(reason) ? reason : null,
+        status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
+        priorWidth: width(entry.priorWidth), imageWidth: width(entry.imageWidth),
+      });
+    }
+  }
+  return records.slice(-32);
 }
 
 async function verifyScheduled({ readEvents, feeds = FEEDS, requireOneNavigation = false, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -435,7 +474,14 @@ function selectVerificationMode(env, configuration) {
 }
 
 async function runVerification({ env = process.env, configuration, invoke = invokeLive, readEvents = readScheduledEvents,
-  readRuntime = readRuntimeEvents, emit = console.log, sleep } = {}) {
+  readRuntime = readRuntimeEvents, readCovers = readCoverEvents, emit = console.log, sleep } = {}) {
+  if (env.F5_PROBE_DIAGNOSTICS === "covers") {
+    const key = diagnosticKey(env.F5_PROBE_DIAGNOSTICS_KEY);
+    const subreddit = env.F5_PROBE_SUBREDDIT;
+    assert.ok(FEEDS.includes(subreddit), "Select a configured feed");
+    const records = coverDiagnostics(await readCovers(), subreddit);
+    return encryptDiagnostics({ subreddit, records }, "COVER_DIAGNOSTICS_ENCRYPTED", key, emit);
+  }
   if (env.F5_PROBE_DIAGNOSTICS === "oauth") {
     const response = await invoke({ redditOAuthProbe: true });
     assert.equal(response.StatusCode, 200, "AWS did not accept the OAuth probe invocation");
