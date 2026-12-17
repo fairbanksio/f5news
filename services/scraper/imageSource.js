@@ -2,6 +2,7 @@ const dns = require("dns").promises;
 const { errorFields, sanitizeImageFailure } = require("./telemetry");
 const http = require("http");
 const https = require("https");
+const http2 = require("node:http2");
 const net = require("net");
 const { normalizeFetch } = require("./fetchInterop");
 const sfgate = require("./sfgateCovers");
@@ -833,6 +834,52 @@ const imageWidthFromBytes = (bytes) => {
   return null;
 };
 
+// CBC's image host serves ranged HTTP/2 responses. Read only through the image header.
+const cbcImageWidth = async (url, resolveHostname, signal, onFailure) => {
+  const session = http2.connect(url.origin, { lookup: makeSafeLookup(resolveHostname) });
+  let stream;
+  let abort;
+  try {
+    return await new Promise((resolve) => {
+      let done = false;
+      const finish = (width, reason, status) => {
+        if (done) return;
+        done = true;
+        if (reason) onFailure?.({ reason, status });
+        resolve(width);
+      };
+      const failed = () => finish(null, "fetch_error");
+      abort = () => finish(null, "request_timeout");
+      signal.addEventListener("abort", abort, { once: true });
+      session.on("error", failed);
+      stream = session.request({
+        ":method": "GET", ":path": url.pathname + url.search,
+        accept: "image/*", range: "bytes=0-65535", "user-agent": F5_USER_AGENT,
+      });
+      stream.on("error", failed);
+      stream.once("close", failed);
+      stream.once("response", headers => {
+        const status = headers[":status"];
+        if (status !== 200 && status !== 206) return finish(null, "http_status", status);
+        const bytes = Buffer.alloc(64 * 1024);
+        let size = 0;
+        stream.on("data", chunk => {
+          if (done) return;
+          size += chunk.copy(bytes, size);
+          const width = imageWidthFromBytes(bytes.subarray(0, size));
+          if (width || size === bytes.length) finish(width);
+        });
+        stream.once("end", () => finish(null));
+      });
+      stream.end();
+    });
+  } finally {
+    signal.removeEventListener("abort", abort);
+    stream?.destroy();
+    session.destroy();
+  }
+};
+
 const fetchImageWidth = async (url, options = {}) => {
   const fetchImpl = normalizeFetch(options.fetchImpl || fetch);
   const resolveHostname = options.resolveHostname || dns.lookup;
@@ -844,6 +891,11 @@ const fetchImageWidth = async (url, options = {}) => {
     for (let redirects = 0; redirects <= 2; redirects += 1) {
       if (options.publisherOnly && !isPublisherUrl(nextUrl, options)) return null;
       if (!(await isSafeHttpUrl(nextUrl, { resolveHostname })) || controller.signal.aborted) return null;
+      const target = URL.parse(nextUrl);
+      if (!options.fetchImpl && target?.origin === "https://i.cbc.ca" && !target.username && !target.password &&
+          target.pathname.startsWith("/ais/")) {
+        return cbcImageWidth(target, resolveHostname, controller.signal, options.onImageFailure);
+      }
       response = await fetchImpl(nextUrl, {
         headers: { Accept: "image/*", Range: "bytes=0-65535" },
         agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,

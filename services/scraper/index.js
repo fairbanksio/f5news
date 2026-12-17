@@ -403,15 +403,22 @@ const backfillMissingPostImages = async (
           publisher.imageChecks += 1;
           publisherRequestBudget.remainingImageChecks -= 1;
         }
+        let widthFailure;
+        const onImageFailure = ({ reason, status }) => {
+          if (["request_timeout", "fetch_error", "http_status"].includes(reason)) {
+            widthFailure = { reason, ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}) };
+          }
+        };
         const replacementWidth = await fetchImageWidthImpl(thumbnail, publisherOnly
-          ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : {}) }
+          ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : { onImageFailure }) }
           : undefined);
         const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
         if (imageWidth !== null && imageWidth > priorWidth) measuredWidth = imageWidth;
         if (publisherOnly && !measuredWidth) {
           logStructured(logger, {
             eventType: "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", subreddit, domain: getPostDomain(post), postId: getPostId(post),
-            reason: imageWidth === null ? "image_width_unavailable" : "image_not_larger",
+            reason: imageWidth === null ? widthFailure?.reason || "image_width_unavailable" : "image_not_larger",
+            ...(widthFailure ? { imageResolutionFailures: [widthFailure] } : {}),
             priorWidth, imageWidth,
           });
         }
