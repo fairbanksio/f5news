@@ -236,12 +236,13 @@ const findMissingThumbnailPosts = async (
   return query;
 };
 
-const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, measuredWidth, deadline, expectedThumbnail, hasExpectedThumbnail = false } = {}) => {
+const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, measuredWidth, thumbnailCandidate, deadline, expectedThumbnail, hasExpectedThumbnail = false } = {}) => {
   const postKey = data._id ? { _id: data._id } : createPostKey(data);
   const fields = {};
   if (qualityCheckedAt) {
     postKey.thumbnail = data.thumbnail === undefined ? { $exists: false } : data.thumbnail;
     fields.thumbnailQualityCheckedAt = qualityCheckedAt;
+    if (thumbnailCandidate || data.thumbnailCandidate) fields.thumbnailCandidate = thumbnailCandidate || null;
   }
   if (thumbnail) {
     const candidateWidth = imageUrlWidth(thumbnail);
@@ -258,6 +259,7 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
     }
     if (measuredWidth) fields.thumbnailMeasuredWidth = measuredWidth;
     fields.thumbnail = thumbnail;
+    if (!isSmallRedditThumbnail(thumbnail) && getPostDomain(data) === "cbc.ca") fields.thumbnailCandidate = null;
     if (isSmallRedditThumbnail(thumbnail)) {
       // A low-resolution fallback must not replace a better image from another run.
       postKey.$or = [...missingThumbnailFilter().$or, { thumbnail: { $regex: SMALL_THUMBNAIL_PATTERN, $options: "i" } }];
@@ -276,7 +278,7 @@ const dependencyFailed = (diagnostics) => diagnostics.failures.some((failure) =>
   ["http_status", "request_timeout", "empty_response", "body_read_error", "body_read_timeout", "fetch_error", "redirect_missing_location", "too_many_redirects"].includes(failure.reason)
 );
 
-const resolvePostImage = async (post, subreddit, operation, metrics, imageSourceImpl, logger, secrets = [], { deadline, job, publisherOnly = false, takePublisherRequest } = {}) => {
+const resolvePostImage = async (post, subreddit, operation, metrics, imageSourceImpl, logger, secrets = [], { deadline, job, publisherOnly = false, takePublisherRequest, onCbcFeedImage } = {}) => {
   if (deadline && deadline - Date.now() < 6000) {
     if (job) job.optionalImagesDeferred = true;
     return "";
@@ -303,7 +305,7 @@ const resolvePostImage = async (post, subreddit, operation, metrics, imageSource
     thumbnail = await imageSourceImpl(post, { ...diagnostics.options, preferArticleImage: operation === "scrape" || isSmallRedditThumbnail(post.thumbnail),
       ...(deadline ? { timeoutMs: publisherOnly ? 2000 : 1000, maxTransientRetries: 0, maxRedirects: 1 } : {}),
       ...(publisherOnly ? { publisherOnly } : {}),
-      ...(takePublisherRequest ? { allowRssFallback: false, takePublisherRequest } : {}) });
+      ...(takePublisherRequest ? { allowRssFallback: false, takePublisherRequest, onCbcFeedImage } : {}) });
   } catch (error) {
     resolutionError = error;
     if (publisherOnly) thumbnail = "";
@@ -397,10 +399,14 @@ const backfillMissingPostImages = async (
       publisherRequestBudget.remaining -= 1;
       return true;
     });
-    const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, imageSourceImpl, logger, redactionValues, { deadline, job, publisherOnly, takePublisherRequest });
+    let cbcFeedImage;
+    const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, imageSourceImpl, logger, redactionValues, {
+      deadline, job, publisherOnly, takePublisherRequest, onCbcFeedImage: image => { cbcFeedImage = image; },
+    });
     if (deferred) return;
     if (qualityCheck || publisherOnly) {
       let measuredWidth = null;
+      let thumbnailCandidate;
       if (thumbnail && thumbnail !== post.thumbnail && (!publisherOnly || isPublisherUrl(thumbnail))) {
         const priorWidth = post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail) ?? 320;
         if (publisherRequestBudget) {
@@ -408,7 +414,9 @@ const backfillMissingPostImages = async (
           publisherRequestBudget.remainingImageChecks -= 1;
         }
         let widthFailure;
-        const onImageFailure = ({ reason, status }) => {
+        const onImageFailure = ({ reason, status, noResponse }) => {
+          if (noResponse && !status && ["request_timeout", "fetch_error"].includes(reason) &&
+              qualityCheck && thumbnail === cbcFeedImage && priorWidth <= 320) thumbnailCandidate = thumbnail;
           if (["request_timeout", "fetch_error", "http_status"].includes(reason)) {
             widthFailure = { reason, ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}) };
           }
@@ -420,7 +428,8 @@ const backfillMissingPostImages = async (
         if (imageWidth !== null && imageWidth > priorWidth) measuredWidth = imageWidth;
         if (publisherOnly && !measuredWidth) {
           logStructured(logger, {
-            eventType: "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED", subreddit, domain: getPostDomain(post), postId: getPostId(post),
+            eventType: thumbnailCandidate ? "POST_IMAGE_BACKFILL_BROWSER_CHECK" : "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED",
+            subreddit, domain: getPostDomain(post), postId: getPostId(post),
             reason: imageWidth === null ? widthFailure?.reason || "image_width_unavailable" : "image_not_larger",
             ...(widthFailure ? { imageResolutionFailures: [widthFailure] } : {}),
             priorWidth, imageWidth,
@@ -431,7 +440,7 @@ const backfillMissingPostImages = async (
         metrics[measuredWidth ? "resolved" : "missing"] += 1;
         if (!measuredWidth) return;
       }
-      const updated = await saveOptionalThumbnail(newPostModel, post, measuredWidth ? thumbnail : null, subreddit, "backfill", metrics, logger, redactionValues, { qualityCheckedAt: now(), measuredWidth, deadline });
+      const updated = await saveOptionalThumbnail(newPostModel, post, measuredWidth ? thumbnail : null, subreddit, "backfill", metrics, logger, redactionValues, { qualityCheckedAt: now(), measuredWidth, thumbnailCandidate, deadline });
       if (publisherOnly && updated) metrics.updated += 1;
       return;
     }

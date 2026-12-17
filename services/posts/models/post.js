@@ -6,6 +6,7 @@ const PostSchema = new mongoose.Schema({
   commentLink: 'string',
   url: 'string',
   thumbnail: 'string',
+  thumbnailCandidate: 'string',
   thumbnailMeasuredWidth: { type: Number, select: false },
   thumbnailQualityCheckedAt: { type: Date, select: false },
   created_utc: 'number',

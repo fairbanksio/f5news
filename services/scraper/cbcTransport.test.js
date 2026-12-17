@@ -56,15 +56,19 @@ test("CBC width finishes from a complete JPEG header while the body stalls", asy
   assert.equal(child.killed, true);
 });
 
-test("CBC transport errors stop after one attempt", async t => {
-  const calls = transport(t, { exitCode: 35 });
-  const errors = [];
-  assert.equal(await fetchImageWidth(url, {
-    resolveHostname: publicDns, onImageFailure: failure => errors.push(failure.reason),
-  }), null);
-  assert.deepEqual(errors, ["fetch_error"]);
-  assert.equal(calls.length, 1);
-});
+for (const exitCode of [35, 56, 60]) {
+  test(`CBC curl error ${exitCode} stops after one attempt and distinguishes certificate failures`, async t => {
+    const calls = transport(t, { exitCode });
+    const errors = [];
+    assert.equal(await fetchImageWidth(url, {
+      resolveHostname: publicDns, onImageFailure: failure => errors.push(failure),
+    }), null);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].reason, "fetch_error");
+    assert.equal(errors[0].noResponse, exitCode === 60 ? undefined : true);
+    assert.equal(calls.length, 1);
+  });
+}
 
 test("CBC deadline destroys a stalled child process", async t => {
   const calls = transport(t, { bytes: null, stalled: true });
