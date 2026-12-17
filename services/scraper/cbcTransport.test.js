@@ -66,6 +66,7 @@ for (const exitCode of [35, 56, 60]) {
     assert.equal(errors.length, 1);
     assert.equal(errors[0].reason, "fetch_error");
     assert.equal(errors[0].noResponse, exitCode === 60 ? undefined : true);
+    assert.equal(errors[0].widthOutcome, exitCode === 60 ? "certificate" : "connect");
     assert.equal(calls.length, 1);
   });
 }

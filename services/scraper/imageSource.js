@@ -371,7 +371,30 @@ const declaredImageWidth = (value) => {
   return Number.isSafeInteger(width) && width > 0 ? width : null;
 };
 
-const extractMetaImage = (html, pageUrl, { publisherOnly = false } = {}) => {
+// Match the article's own lead photo to the same asset in its social metadata.
+const cbcLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
+  const article = URL.parse(articleUrl);
+  if (!article || !["www.cbc.ca", "cbc.ca"].includes(article.hostname) ||
+      !isPublisherUrl(articleUrl, { httpsOnly: true }) ||
+      !/^\/news\/(?:[a-z0-9-]+\/)+[a-z0-9-]+-\d+\.\d+\/?$/.test(article.pathname)) return "";
+  const sameStory = value => {
+    const url = URL.parse(value);
+    return url && ["www.cbc.ca", "cbc.ca"].includes(url.hostname) &&
+      isPublisherUrl(value, { httpsOnly: true }) && url.pathname.replace(/\/$/, "") === article.pathname.replace(/\/$/, "");
+  };
+  if (!sameStory(pageUrl)) return "";
+  const canonical = [...metadata.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
+    .filter(link => link.rel === "canonical");
+  if (canonical.length !== 1 || !sameStory(canonical[0].href)) return "";
+  const leads = [...metadata.matchAll(/<img\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
+    .filter(img => img["data-cy"] === "leadmedia-story-img");
+  const src = leads[0]?.src;
+  if (leads.length !== 1 || !CBC_FULL_IMAGE.test(src)) return "";
+  return ogImages.some(({ url }) => url === src ||
+    (url.startsWith(src) && /^Resize%3D\d+$/i.test(url.slice(src.length)))) ? src : "";
+};
+
+const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, articleUrl } = {}) => {
   if (typeof html !== "string") return "";
   const boundedHtml = Buffer.from(html).subarray(0, DEFAULT_MAX_BYTES).toString("utf8");
   const metadata = boundedHtml.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
@@ -395,6 +418,13 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false } = {}) => {
     const attributes = parseAttributes(tag);
     if ((attributes.rel || "").toLowerCase().split(/\s+/).includes("image_src") && attributes.href) {
       links.push({ url: attributes.href });
+    }
+  }
+  if (publisherOnly && onCbcImage) {
+    const lead = cbcLeadImage(metadata, articleUrl, pageUrl, ogImages);
+    if (lead) {
+      onCbcImage(lead, "cbc_article");
+      return lead;
     }
   }
   const allowedUrl = (url) => url && (!publisherOnly || isPublisherUrl(url));
@@ -759,7 +789,7 @@ const fetchArticleImage = async (url, options = {}) => {
         return "";
       }
 
-      const image = extractMetaImage(html, nextUrl, options);
+      const image = extractMetaImage(html, nextUrl, { ...options, articleUrl: url });
       if (!image) {
         reportArticleImageFailure(options, {
           url: nextUrl,
@@ -854,21 +884,24 @@ const cbcImageWidth = async (url, resolveHostname, signal, onFailure) => {
     let body = 0;
     let done = false;
     const abort = () => finish(null, "request_timeout", undefined, true);
-    const finish = (width, reason, status, connectionFailure = false) => {
+    const finish = (width, reason, status, connectionFailure = false, widthOutcome) => {
       if (done) return;
       done = true;
       signal.removeEventListener("abort", abort);
       if (child.exitCode === null) child.kill();
       child.stdout.destroy();
-      if (reason) onFailure?.({ reason, status, ...(connectionFailure && !size ? { noResponse: true } : {}) });
+      if (reason) onFailure?.({ reason, status, ...(connectionFailure && !size ? { noResponse: true } : {}),
+        ...(widthOutcome ? { widthOutcome } : {}) });
       resolve(width);
     };
     signal.addEventListener("abort", abort, { once: true });
-    child.once("error", () => finish(null, "fetch_error"));
+    child.once("error", () => finish(null, "fetch_error", undefined, false, "process"));
     child.once("close", code => {
       // Only connection failures before any headers can defer sizing to the browser.
       const connectionFailure = [7, 16, 28, 35, 52, 55, 56, 92].includes(code);
-      finish(null, code === 28 ? "request_timeout" : "fetch_error", undefined, connectionFailure);
+      const outcome = size ? "response" : code === 60 ? "certificate" : code === 28 ? "timeout" :
+        connectionFailure ? "connect" : "transport";
+      finish(null, code === 28 ? "request_timeout" : "fetch_error", undefined, connectionFailure, outcome);
     });
     child.stdout.once("error", () => finish(null, "fetch_error"));
     child.stdout.on("data", chunk => {
@@ -997,7 +1030,7 @@ const ATLANTIC_FEED = "https://www.theatlantic.com/feed/all/";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const CBC_FEED_TIMEOUT_MS = 2000;
-const CBC_FULL_IMAGE = /^https:\/\/i\.cbc\.ca\/ais\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12},\d+\/full\/max\/0\/default\.jpg\?im=Crop%2C[^&#]+$/i;
+const CBC_FULL_IMAGE = /^https:\/\/i\.cbc\.ca\/ais\/(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|1\.\d{7}),\d+\/full\/max\/0\/default\.jpg\?im=Crop%2C[^&#]+$/i;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["upshot", "Upshot"]]);
 const publisherFeedCaches = new WeakMap();
 
@@ -1329,7 +1362,7 @@ const imageSource = async (data, options = {}) => {
       const image = images?.get(article);
       if (image) {
         if (feed.imageHost === "i.cbc.ca" && CBC_FULL_IMAGE.test(image)) {
-          options.onCbcFeedImage?.(image);
+          options.onCbcImage?.(image, "cbc_rss");
         }
         return image;
       }
