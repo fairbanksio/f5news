@@ -562,6 +562,53 @@ test("scheduled cover repairs compare measured width with the current preview", 
   }
 });
 
+test("scheduled CBC checks keep the preview until the exact feed image can be measured", async () => {
+  const url = "https://www.cbc.ca/news/world/story-9.1234567";
+  const cover = "https://i.cbc.ca/ais/12345678-abcd-1234-abcd-123456789abc,12345/full/max/0/default.jpg?im=Crop%2Crect%3D%280%2C0%2C1280%2C720%29%3B";
+  const xml = `<rss><channel><item><link>${url}?cmp=rss</link><description><![CDATA[
+    <img src='${cover}' width='620' height='349'/>]]></description></item></channel></rss>`;
+  const transportError = { reason: "fetch_error", noResponse: true };
+  for (const [failure, width, eligible, otherStory] of [
+    [transportError, null, true],
+    [{ reason: "request_timeout", noResponse: true }, null, true],
+    [{ reason: "http_status", status: 403 }, null, false],
+    [{ reason: "fetch_error" }, null, false],
+    [null, 1280, false],
+    [null, 140, false],
+    [transportError, null, false, true],
+  ]) {
+    const stored = record({ domain: "cbc.ca", sub: "worldnews", url, thumbnailCandidate: "stale" });
+    const events = [];
+    let checks = 0;
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: stored }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now,
+      logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+      imageSourceImpl: (post, options) => imageSource(post, {
+        ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers({ "content-type": "application/xml" }),
+          text: async () => otherStory ? xml.replace("1234567?", "1234568?") : xml }),
+        fetchArticleImageImpl: async () => cover,
+      }),
+      fetchImageWidthImpl: async (image, options) => {
+        assert.equal(image, cover);
+        checks += 1;
+        if (failure) options.onImageFailure(failure);
+        return width;
+      },
+    });
+    await handler({ subreddit: "worldnews", scheduled: true });
+    assert.equal(checks, 1);
+    assert.equal(stored.thumbnailCandidate, eligible ? cover : null);
+    assert.equal(stored.thumbnail, width === 1280 ? cover : small);
+    assert.equal(stored.thumbnailMeasuredWidth, width === 1280 ? 1280 : null);
+    const job = events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED");
+    assert.equal(job.publisherLookups, 1);
+    assert.equal(job.publisherImageChecks, 1);
+    assert.equal(job.publisherCoversUpdated, width === 1280 ? 1 : 0);
+  }
+});
+
 test("later snapshots retain a measured publisher cover until a wider preview arrives", async () => {
   const stored = record();
   const cover = "https://cdn.example/photo.jpg";

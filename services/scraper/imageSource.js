@@ -853,19 +853,23 @@ const cbcImageWidth = async (url, resolveHostname, signal, onFailure) => {
     let size = 0;
     let body = 0;
     let done = false;
-    const abort = () => finish(null, "request_timeout");
-    const finish = (width, reason, status) => {
+    const abort = () => finish(null, "request_timeout", undefined, true);
+    const finish = (width, reason, status, connectionFailure = false) => {
       if (done) return;
       done = true;
       signal.removeEventListener("abort", abort);
       if (child.exitCode === null) child.kill();
       child.stdout.destroy();
-      if (reason) onFailure?.({ reason, status });
+      if (reason) onFailure?.({ reason, status, ...(connectionFailure && !size ? { noResponse: true } : {}) });
       resolve(width);
     };
     signal.addEventListener("abort", abort, { once: true });
     child.once("error", () => finish(null, "fetch_error"));
-    child.once("close", code => finish(null, code === 28 ? "request_timeout" : "fetch_error"));
+    child.once("close", code => {
+      // Only connection failures before any headers can defer sizing to the browser.
+      const connectionFailure = [7, 16, 28, 35, 52, 55, 56, 92].includes(code);
+      finish(null, code === 28 ? "request_timeout" : "fetch_error", undefined, connectionFailure);
+    });
     child.stdout.once("error", () => finish(null, "fetch_error"));
     child.stdout.on("data", chunk => {
       if (done) return;
@@ -993,6 +997,7 @@ const ATLANTIC_FEED = "https://www.theatlantic.com/feed/all/";
 const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const CBC_FEED_TIMEOUT_MS = 2000;
+const CBC_FULL_IMAGE = /^https:\/\/i\.cbc\.ca\/ais\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12},\d+\/full\/max\/0\/default\.jpg\?im=Crop%2C[^&#]+$/i;
 const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["upshot", "Upshot"]]);
 const publisherFeedCaches = new WeakMap();
 
@@ -1322,7 +1327,12 @@ const imageSource = async (data, options = {}) => {
       const images = await cachedPublisherFeed(feed,
         SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || feedTimeoutMs, feedTimeoutMs));
       const image = images?.get(article);
-      if (image) return image;
+      if (image) {
+        if (feed.imageHost === "i.cbc.ca" && CBC_FULL_IMAGE.test(image)) {
+          options.onCbcFeedImage?.(image);
+        }
+        return image;
+      }
       // AP article paths omit the section. Check Health only after a valid US News miss.
       if (feed.url === AP_US_NEWS_FEED && images) continue;
       break;
