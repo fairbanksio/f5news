@@ -1063,6 +1063,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
   { url: "https://rss.cbc.ca/lineup/politics.xml", articlePath: value => cbcArticlePath(value, "politics"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
+  { url: "https://rss.cbc.ca/lineup/health.xml", articlePath: value => cbcArticlePath(value, "investigates"),
+    imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
   { url: "https://rss.cbc.ca/lineup/business.xml", articlePath: value => cbcArticlePath(value, "business"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
 ];
