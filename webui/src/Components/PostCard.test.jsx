@@ -5,6 +5,8 @@ import reutersLogoSrc from '../assets/reuters-logo.png';
 import politicoCoverSrc from '../assets/politico-cover.jpg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
+import cspanCoverSrc from '../assets/cspan-cover.webp';
+import apNewsCoverSrc from '../assets/ap-news-cover.png';
 import { fireEvent, screen } from '@testing-library/react';
 import { render } from '../test-utils';
 import { ModalContext } from '../Contexts/ModalContext';
@@ -241,6 +243,7 @@ describe.each([
   ['Axios', 'axios.com', axiosLogoSrc],
   ['Reuters', 'reuters.com', reutersLogoSrc],
   ['CNN', 'cnn.com', cnnLogoSrc, false],
+  ['C-SPAN', 'c-span.org', cspanCoverSrc, false],
 ])('%s image fallback', (label, domain, logo, isLogo = true) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
 
@@ -333,6 +336,34 @@ describe('CNN cover fallback', () => {
   });
 });
 
+describe('C-SPAN cover fallback', () => {
+  const cspanPost = { ...post, domain: 'c-span.org', url: 'https://www.c-span.org/program/story' };
+
+  test.each([140, 320])('uses the supplied image for a known %i px preview', width => {
+    render(<PostCard post={{ ...cspanPost, thumbnail: `https://external-preview.redd.it/photo.jpg?width=${width}` }} elId={0} />);
+    expect(screen.getByRole('img', { name: 'C-SPAN' })).toHaveAttribute('src', cspanCoverSrc);
+  });
+
+  test('checks decoded width and keeps a cover above 320 px', () => {
+    render(<PostCard post={cspanPost} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 321, configurable: true }, naturalHeight: { value: 180, configurable: true } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', post.thumbnail);
+    Object.defineProperty(image, 'naturalWidth', { value: 320, configurable: true });
+    fireEvent.load(image);
+    expect(screen.getByRole('img', { name: 'C-SPAN' })).toHaveAttribute('src', cspanCoverSrc);
+  });
+
+  test('keeps small covers on C-SPAN lookalike hosts', () => {
+    render(<PostCard post={{ ...cspanPost, url: 'https://c-span.org.example.org/story' }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 140 }, naturalHeight: { value: 78 } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', post.thumbnail);
+  });
+});
+
 describe('Techdirt cover fallback', () => {
   const techdirtPost = { ...post, domain: 'techdirt.com', url: 'https://www.techdirt.com/story' };
 
@@ -367,7 +398,7 @@ describe('Techdirt cover fallback', () => {
 
 test('uses the AP News cover for missing, broken, and low-resolution article images', () => {
   const apPost = { ...post, domain: 'apnews.com', url: 'https://www.apnews.com/article/story' };
-  const fallback = 'https://dims.apnews.com/dims4/default/d3e73ae/2147483647/strip/false/crop/1281x854+0+0/resize/1200x800!/quality/90/?url=https%3A%2F%2Fassets.apnews.com%2F0c%2F94%2Fcbc970464ba8bfbc6042dd7cdd78%2Fthe-ap-default-image-2026.png';
+  const fallback = apNewsCoverSrc;
   const { rerender } = render(<PostCard post={{ ...apPost, thumbnail: null }} elId={0} />);
   expect(screen.getByRole('img', { name: 'AP News' })).toHaveAttribute('src', fallback);
 
