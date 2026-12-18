@@ -468,9 +468,18 @@ const mapWithConcurrency = async (items, concurrency, mapper) => {
   return results;
 };
 
-const readResponseBody = async (response, maxBytes, binary = false) => {
+const readResponseBody = async (response, maxBytes, measureImage = false) => {
+  // A slow body can outlast the timeout even after the image header has arrived.
+  let nextCheck = 10;
+  const hasWidth = (chunks, size) => {
+    if (!measureImage || size < nextCheck) return false;
+    // Check short headers first, then limit rescans of JPEG metadata.
+    nextCheck = size < 24 ? 24 : size < 30 ? 30 : size * 2;
+    return imageWidthFromBytes(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)) > 0;
+  };
+
   if (!response.body || typeof response.body.on !== "function") {
-    if (binary) {
+    if (measureImage) {
       if (!response.body?.getReader) return Buffer.alloc(0);
       const reader = response.body.getReader();
       const chunks = [];
@@ -482,6 +491,7 @@ const readResponseBody = async (response, maxBytes, binary = false) => {
           const chunk = Buffer.from(value).subarray(0, maxBytes - size);
           chunks.push(chunk);
           size += chunk.length;
+          if (hasWidth(chunks, size)) break;
         }
         return Buffer.concat(chunks);
       } finally {
@@ -490,7 +500,7 @@ const readResponseBody = async (response, maxBytes, binary = false) => {
       }
     }
     const text = await response.text();
-    return binary ? Buffer.from(text).subarray(0, maxBytes) : text.slice(0, maxBytes);
+    return text.slice(0, maxBytes);
   }
 
   return new Promise((resolve, reject) => {
@@ -504,7 +514,7 @@ const readResponseBody = async (response, maxBytes, binary = false) => {
       }
       settled = true;
       const bytes = Buffer.concat(chunks);
-      resolve(binary ? bytes : bytes.toString("utf8"));
+      resolve(measureImage ? bytes : bytes.toString("utf8"));
     };
 
     response.body.on("data", (chunk) => {
@@ -525,7 +535,7 @@ const readResponseBody = async (response, maxBytes, binary = false) => {
       );
       size += buffer.length;
 
-      if (size >= maxBytes) {
+      if (size >= maxBytes || hasWidth(chunks, size)) {
         resolveOnce();
         response.body.destroy();
       }
@@ -1135,7 +1145,17 @@ const atlanticArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const fiveNewsArticlePath = (value) => {
+  const url = URL.parse(value);
+  if (!url || !["5newsonline.com", "www.5newsonline.com"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/article\/news\/(?:[a-z0-9-]+\/)+527-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.5newsonline.com/feeds/syndication/rss/news", articlePath: fiveNewsArticlePath,
+    imageHost: "media.tegna-media.com", enclosurePath: "/assets/KFSM/images/" },
   { url: ATLANTIC_FEED, articlePath: atlanticArticlePath, imageHost: "cdn.theatlantic.com", atom: true },
   ...["politics", "nation"].map(section => ({
     url: PBS_RSS_BASE + section, articlePath: value => pbsArticlePath(value, section), imageHost: "d3i6fh83elv35t.cloudfront.net",
