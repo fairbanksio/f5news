@@ -1,4 +1,6 @@
 import placeholderSrc from '../assets/placeholder.png?inline';
+import apNewsCoverSrc from '../assets/ap-news-cover.png';
+import cspanCoverSrc from '../assets/cspan-cover.webp';
 import axiosLogoSrc from '../assets/axios-logo.png';
 import reutersLogoSrc from '../assets/reuters-logo.png';
 import politicoCoverSrc from '../assets/politico-cover.jpg';
@@ -37,8 +39,6 @@ const getThumbnailSrc = (thumbnail) => {
     return null;
   }
 };
-
-const apNewsCoverSrc = 'https://dims.apnews.com/dims4/default/d3e73ae/2147483647/strip/false/crop/1281x854+0+0/resize/1200x800!/quality/90/?url=https%3A%2F%2Fassets.apnews.com%2F0c%2F94%2Fcbc970464ba8bfbc6042dd7cdd78%2Fthe-ap-default-image-2026.png';
 
 const isTechdirtHost = hostname => hostname === 'techdirt.com' || hostname.endsWith('.techdirt.com');
 
@@ -82,6 +82,9 @@ const getPublisherFallback = post => {
   if (hostname === 'reuters.com' || hostname.endsWith('.reuters.com')) return { src: reutersLogoSrc, label: 'Reuters' };
   if (hostname === 'politico.com' || hostname.endsWith('.politico.com')) {
     return { src: politicoCoverSrc, label: 'Politico', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
+  }
+  if (hostname === 'c-span.org' || hostname.endsWith('.c-span.org')) {
+    return { src: cspanCoverSrc, label: 'C-SPAN', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
   }
   if (hostname === 'cnn.com' || hostname.endsWith('.cnn.com')) {
     return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
