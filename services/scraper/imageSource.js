@@ -6,6 +6,7 @@ const childProcess = require("node:child_process");
 const net = require("net");
 const { normalizeFetch } = require("./fetchInterop");
 const sfgate = require("./sfgateCovers");
+const publisherCards = require("./publisherCards");
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const DEFAULT_TIMEOUT_MS = 3000;
@@ -1347,11 +1348,12 @@ const imageSource = async (data, options = {}) => {
 
   // Scheduled repairs measure image dimensions before saving the cover.
   if (options.publisherOnly && options.takePublisherRequest) {
+    const load = feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
+      options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
     const path = sfgate.articlePath(articleUrl);
-    if (path) {
-      return sfgate.findCover(path, feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
-        options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS)));
-    }
+    if (path) return sfgate.findCover(path, load);
+    const card = await publisherCards.findCover(articleUrl, data.title, load);
+    if (card !== null) return card;
     for (const feed of SCHEDULED_PUBLISHER_FEEDS) {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
