@@ -1270,6 +1270,60 @@ test("image width probing uses a bounded range and pinned public DNS agent", asy
   assert.equal(typeof options.agent, "function");
 });
 
+test("image width probing destroys a Node stream after a split PNG header without waiting for end", async () => {
+  const header = pngHeader(2000);
+  let reads = 0;
+  let destroyed = false;
+  let calls = 0;
+  const body = new Readable({
+    read() {
+      reads += 1;
+      if (reads <= 2) this.push(header.subarray((reads - 1) * 12, reads * 12));
+      // Leave the response open after the header.
+    },
+    destroy(error, callback) { destroyed = true; callback(error); },
+  });
+  assert.equal(await fetchImageWidth("https://cdn.example/photo.png", {
+    imageTimeoutMs: 500,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: true, status: 206, body };
+    },
+  }), 2000);
+  assert.equal(calls, 1);
+  assert.equal(body.destroyed, true);
+  assert.equal(destroyed, true);
+  assert.equal(body.readableEnded, false);
+});
+
+test("image width probing cancels and unlocks a Web stream after a split PNG header without waiting for end", async () => {
+  const header = pngHeader(2000);
+  let pulls = 0;
+  let cancelled = false;
+  let calls = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls <= 2) controller.enqueue(header.subarray((pulls - 1) * 12, pulls * 12));
+      // Leave the response open after the header.
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  assert.equal(await fetchImageWidth("https://cdn.example/photo.png", {
+    imageTimeoutMs: 500,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: true, status: 206, body };
+    },
+  }), 2000);
+  assert.equal(calls, 1);
+  assert.equal(pulls, 2);
+  assert.equal(cancelled, true);
+  assert.equal(body.locked, false);
+});
+
 test("native Web streams stop and cancel when the image header byte limit is reached", async () => {
   let cancelled = false;
   let pulls = 0;
