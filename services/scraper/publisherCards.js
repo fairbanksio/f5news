@@ -12,8 +12,35 @@ const financialTimesPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const alPoliticsPath = value => {
+  const url = URL.parse(value);
+  if (!url || !["https://www.al.com", "https://al.com"].includes(url.origin) || url.username || url.password || url.hash ||
+      !/^\/politics\/\d{4}\/\d{2}\/[a-z0-9-]+\.html$/.test(url.pathname)) return "";
+  return url.pathname;
+};
+
+const alImageCard = ({ record, embed }, did) => {
+  if (record.embed?.$type !== "app.bsky.embed.images" || embed?.$type !== "app.bsky.embed.images#view" ||
+      record.embed.images?.length !== 1 || embed.images?.length !== 1 || typeof record.text !== "string") return null;
+  const image = record.embed.images[0]?.image;
+  const cid = image?.ref?.$link;
+  const fullsize = embed.images[0]?.fullsize;
+  if (image?.$type !== "blob" || typeof cid !== "string" || !/^b[a-z2-7]+$/.test(cid) ||
+      fullsize !== `https://cdn.bsky.app/img/feed_fullsize/plain/${did}/${cid}`) return null;
+  if (!Array.isArray(record.facets)) return null;
+  const links = record.facets.filter(f => f?.features?.some(x => x?.$type === "app.bsky.richtext.facet#link"));
+  if (links.length !== 1 || links[0].features.length !== 1) return null;
+  const { uri } = links[0].features[0];
+  const { byteStart, byteEnd } = links[0].index || {};
+  const text = Buffer.from(record.text);
+  if (typeof uri !== "string" || !/^https:\/\/mrf\.lu\/[a-zA-Z0-9_-]+$/.test(uri) ||
+      !Number.isInteger(byteStart) || !Number.isInteger(byteEnd) || byteStart < 0 || byteEnd > text.length ||
+      text.subarray(byteStart, byteEnd).toString() !== uri) return null;
+  return { uri, fullsize, text: record.text };
+};
+
 // Bind the card and image to an original post by the publisher's verified account.
-const authorFeed = (handle, did) => ({
+const authorFeed = (handle, did, parseImage) => ({
   url: `https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${handle}&limit=50&filter=posts_no_replies`,
   json: true,
   parse(body) {
@@ -22,8 +49,13 @@ const authorFeed = (handle, did) => ({
       const post = item?.post;
       if (item?.reason || post?.author?.did !== did || post.author.handle !== handle ||
           !post.uri?.startsWith("at://" + did + "/app.bsky.feed.post/") ||
-          post.record?.$type !== "app.bsky.feed.post" || post.record.reply ||
-          post.record.embed?.$type !== "app.bsky.embed.external" || post.embed?.$type !== "app.bsky.embed.external#view") continue;
+          post.record?.$type !== "app.bsky.feed.post" || post.record.reply) continue;
+      if (parseImage) {
+        const image = parseImage(post, did);
+        if (image) cards.push(image);
+        continue;
+      }
+      if (post.record.embed?.$type !== "app.bsky.embed.external" || post.embed?.$type !== "app.bsky.embed.external#view") continue;
       const original = post.record.embed.external;
       const card = post.embed.external;
       const cid = original?.thumb?.ref?.$link;
@@ -35,6 +67,7 @@ const authorFeed = (handle, did) => ({
   },
 });
 
+const alPolitics = authorFeed("al.com", "did:plc:efaygq5wmdltls3erhg57gyp", alImageCard);
 const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersjilvtnz4lh");
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
 
@@ -54,6 +87,22 @@ const findCover = async (articleUrl, title, load) => {
     const images = new Set(cards?.filter(({ original, card }) =>
       washingtonPostPath(original.uri) === path && washingtonPostPath(card.uri) === path).map(({ card }) => card.thumb));
     return images.size === 1 ? [...images][0] : "";
+  }
+
+  const alPath = alPoliticsPath(articleUrl);
+  if (alPath) {
+    // Use shared words to choose one link. Require its redirect to match the exact article.
+    const words = new Set(alPath.split("/").pop().slice(0, -5).split("-").filter(w => w.length >= 5 && w !== "alabama"));
+    if (words.size < 2) return "";
+    const cards = await load(alPolitics);
+    const ranked = cards?.map(card => {
+      const tokens = new Set(headline(card.text).split(" "));
+      return { card, score: [...words].filter(w => tokens.has(w)).length };
+    }).sort((a, b) => b.score - a.score);
+    if (!ranked?.length || ranked[0].score < 2 || ranked[0].score === ranked[1]?.score) return "";
+    const { uri, fullsize } = ranked[0].card;
+    const destination = await load({ url: uri, redirectOnly: true });
+    return alPoliticsPath(destination) === alPath ? fullsize : "";
   }
 
   const ftPath = financialTimesPath(articleUrl);
