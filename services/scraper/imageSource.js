@@ -1026,6 +1026,7 @@ const isExternalLinkPost = (data) => {
 
 const NYT_FEED_TTL_MS = 5 * 60_000;
 const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
+const PEOPLE_FEED = "https://feeds-api.dotdashmeredith.com/v1/rss/google/6bb3396f-8157-4dc5-8fcf-c1bd9d415be8";
 const PBS_RSS_BASE = "https://www.pbs.org/newshour/feeds/rss/";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
@@ -1056,6 +1057,14 @@ const nytArticlePath = (value) => {
 const nytSectionArticlePath = section => value => {
   const article = nytArticlePath(value);
   return article.split("/")[4] === section ? article : "";
+};
+
+const isPeopleUrl = value => ["people.com", "www.people.com"].includes(URL.parse(value)?.hostname);
+const peopleArticlePath = value => {
+  const url = URL.parse(value);
+  if (!isPeopleUrl(value) || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/(?:[a-z0-9-]+-\d{7,9}|[a-z0-9-]+\/[a-z0-9-]+)\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
 };
 
 const interceptArticlePath = (value) => {
@@ -1244,6 +1253,18 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       if (image) images.set(article, image);
       continue;
     }
+    if (articlePath === peopleArticlePath) {
+      // People lists one story photo without dimensions. The scheduled width check measures it.
+      const tags = item.match(/<media:content\b[^>]*>/gi);
+      if (tags?.length !== 1) continue;
+      const { url, medium, type } = parseAttributes(tags[0]);
+      const image = URL.parse(url);
+      if (medium === "image" && type === "image/jpeg" && image?.hostname === imageHost &&
+          /^\/thmb\/.+\.jpe?g$/i.test(image.pathname) && isPublisherUrl(url, { httpsOnly: true })) {
+        images.set(article, image.href);
+      }
+      continue;
+    }
     if (articlePath === interceptArticlePath) {
       // Only the first media tag describes the story. Later tags can be related articles.
       const tag = item.match(/<media:content\b[^>]*>/i)?.[0];
@@ -1276,6 +1297,14 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
     }
   }
   return images;
+};
+
+const peopleFeedPage = xml => {
+  const images = publisherFeedImages(xml, { articlePath: peopleArticlePath, imageHost: "people.com" });
+  const header = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, "").split(/<item\b/i, 1)[0];
+  const next = Array.from(header.matchAll(/<atom:link\b[^>]*>/gi), ([tag]) => parseAttributes(tag))
+    .find(link => link.rel === "next");
+  return { images, hasNext: images.size > 0 && next?.href === PEOPLE_FEED + "?page=2" };
 };
 
 const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
@@ -1370,6 +1399,15 @@ const imageSource = async (data, options = {}) => {
   if (options.publisherOnly && options.takePublisherRequest) {
     const load = feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
       options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
+    if (isPeopleUrl(articleUrl)) {
+      const peoplePath = peopleArticlePath(articleUrl);
+      if (!peoplePath) return "";
+      const first = await load({ url: PEOPLE_FEED, parse: peopleFeedPage });
+      const image = first?.images.get(peoplePath);
+      if (image || !first?.hasNext) return image || "";
+      const second = await load({ url: PEOPLE_FEED + "?page=2", parse: peopleFeedPage });
+      return second?.images.get(peoplePath) || "";
+    }
     const path = sfgate.articlePath(articleUrl);
     if (path) return sfgate.findCover(path, load);
     const card = await publisherCards.findCover(articleUrl, data.title, load);
