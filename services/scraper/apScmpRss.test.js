@@ -104,6 +104,27 @@ test("AP Politics uses its own magazine and reuses exact AP matches within the b
   assert.deepEqual(requests, [apPolitics]);
 });
 
+test("AP World News shares Top Stories across exact matches and skips article requests on misses", async () => {
+  const other = apStory.replace("dengue-update-9113", "example-1234");
+  const photo = apImage.replace("/image/", "/other/");
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 2,
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(item(apStory + "?utm_source=flipboard", media(apImage, 1200)) +
+        item(other, media(photo, 1200)), "http://search.yahoo.com/mrss/");
+    },
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+  };
+  const cover = url => imageSource({ sub: "worldnews", url }, options);
+  assert.equal(await cover(apStory.replace("dengue-update", "unrelated")), "");
+  assert.equal(await cover(apStory + "?ref=share"), apImage);
+  assert.equal(await cover(other), photo);
+  assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss"]);
+});
+
 test("SCMP World uses the final RSS endpoint and keeps its transformed publisher image", async () => {
   let remaining = 1;
   const requests = [];
