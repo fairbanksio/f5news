@@ -1301,6 +1301,27 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
   return images;
 };
 
+const texasTribuneImages = xml => {
+  const images = new Map();
+  const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" });
+  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, "");
+  for (const [, item] of markup.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item\s*>/gi)) {
+    // FeedPress keeps the full slug but replaces the article's local date with tracking IDs.
+    const slug = item.match(/<link>\s*https:\/\/feeds\.texastribune\.org\/link\/16799\/\d+\/([a-z0-9-]+)\s*<\/link>/i)?.[1];
+    const published = Date.parse(item.match(/<pubDate>([^<]+)<\/pubDate>/i)?.[1]);
+    const tags = item.match(/<media:content\b[^>]*>/gi);
+    if (!slug || !Number.isFinite(published) || tags?.length !== 1) continue;
+    const { type, url } = parseAttributes(tags[0]);
+    const image = URL.parse(url);
+    if (!/^image\/(?:jpeg|png|webp)$/i.test(type) || image?.hostname !== "i0.wp.com" ||
+        !/^\/www\.texastribune\.org\/wp-content\/uploads\/.+\.(?:jpe?g|png|webp)$/i.test(image.pathname) ||
+        !isPublisherUrl(url, { httpsOnly: true })) continue;
+    const path = "/" + localDate.format(published).replaceAll("-", "/") + "/" + slug;
+    images.set(path, images.has(path) ? "" : image.href);
+  }
+  return images;
+};
+
 const peopleFeedPage = xml => {
   const images = publisherFeedImages(xml, { articlePath: peopleArticlePath, imageHost: "people.com" });
   const header = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, "").split(/<item\b/i, 1)[0];
@@ -1401,6 +1422,13 @@ const imageSource = async (data, options = {}) => {
   if (options.publisherOnly && options.takePublisherRequest) {
     const load = feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
       options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
+    const parsedArticle = URL.parse(articleUrl);
+    if (["www.texastribune.org", "texastribune.org"].includes(parsedArticle?.hostname)) {
+      if (!isPublisherUrl(articleUrl, { httpsOnly: true }) ||
+          !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(parsedArticle.pathname)) return "";
+      const images = await load({ url: "https://feeds.texastribune.org/feeds/main/", parse: texasTribuneImages });
+      return images?.get(parsedArticle.pathname.replace(/\/$/, "")) || "";
+    }
     if (isPeopleUrl(articleUrl)) {
       const peoplePath = peopleArticlePath(articleUrl);
       if (!peoplePath) return "";
