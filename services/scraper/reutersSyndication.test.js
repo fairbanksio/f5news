@@ -18,7 +18,7 @@ function fixture({ canonical = partner, ogImage = image, ...changes } = {}) {
   return `<html><head><meta property="og:url" content="${canonical}"><meta property="og:image" content="${ogImage}"><script type="application/ld+json">${JSON.stringify(data)}</script></head></html>`;
 }
 
-function setup({ body = fixture(), expectedPartner = partner, budget = 2, feedStatus = 200, feedBody = '{"feed":[]}', status = 200, location } = {}) {
+function setup({ body = fixture(), expectedPartner = partner, budget = 2, feedStatus = 200, feedBody = '{"feed":[]}', status = 200, location, contentType = "text/html" } = {}) {
   const requests = [];
   let articles = 0;
   const options = {
@@ -33,7 +33,7 @@ function setup({ body = fixture(), expectedPartner = partner, budget = 2, feedSt
       if (!isFeed) assert.equal(url, expectedPartner);
       const code = isFeed ? feedStatus : status;
       return { ok: code >= 200 && code < 300, status: code,
-        headers: new Headers({ "content-type": isFeed ? "application/json" : "text/html", ...(location ? { location } : {}) }),
+        headers: new Headers({ "content-type": isFeed ? "application/json" : contentType, ...(location ? { location } : {}) }),
         text: async () => isFeed ? feedBody : body };
     },
     fetchArticleImageImpl: async () => { articles += 1; return ""; },
@@ -129,5 +129,102 @@ test("Reuters does not follow syndication redirects or fetch article pages on a 
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, expected);
     assert.equal(run.articles, 0);
+  }
+});
+
+const rewrittenTitle = "Example retailers announce major funding changes nationwide";
+const originalSlug = "example-retailers-outline-major-financing-deal-friday";
+const rewrittenArticle = `https://www.reuters.com/world/example/${originalSlug}-2026-12-18/`;
+const searchUrl = `https://wzuu.com/wp-json/wp/v2/posts?search=${encodeURIComponent(rewrittenTitle)}&per_page=2`;
+const partnerSlug = "example-retailers-outline-major-financing-deal-for-friday";
+
+function searchPost(changes = {}) {
+  return {
+    id: 12345, date: "2026-12-17T22:06:00", date_gmt: "2026-12-18T03:06:58",
+    slug: partnerSlug, status: "publish", type: "post", author: 1794118,
+    link: `https://wzuu.com/2026/12/17/${partnerSlug}/`,
+    title: { rendered: rewrittenTitle },
+    content: { rendered: "<p>EXAMPLE, Dec 18 (Reuters) - Retailers announced funding changes.</p>" },
+    meta: { _thumbnail_url: image }, ...changes,
+  };
+}
+function searchRun(posts = [searchPost()], options = {}) {
+  return setup({ expectedPartner: searchUrl, body: JSON.stringify(posts), contentType: "application/json", ...options });
+}
+
+test("Reuters finds one rewritten wire headline by original slug and caches the JSON search", async () => {
+  const run = searchRun([searchPost({ date_gmt: "2025-12-18T03:06:58" }), searchPost()]);
+  assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), image);
+  assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), image);
+  assert.deepEqual(run.requests.map(r => r.url), [social, searchUrl]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters search requires one matching dated credited published post", async () => {
+  const invalid = [
+    { date_gmt: "2026-12-19T03:06:58" },
+    { date: "2026-12-16T22:06:00" },
+    { slug: partnerSlug + "-other" }, { slug: null },
+    { slug: partnerSlug + "-other", link: `https://wzuu.com/2026/12/17/${partnerSlug}-other/` },
+    { link: `https://wzuu.com/2026/12/18/${partnerSlug}/` },
+    { link: `https://wzuu.com.example/2026/12/17/${partnerSlug}/` },
+    { author: 123 }, { status: "draft" }, { type: "page" },
+    { title: { rendered: rewrittenTitle + " updated" } },
+    { content: { rendered: "<p>EXAMPLE, Dec 18 - Retailers announced funding changes.</p>" } },
+  ];
+  for (const changes of invalid) {
+    const run = searchRun([searchPost(changes)]);
+    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
+    assert.deepEqual(run.requests.map(r => r.url), [social, searchUrl]);
+  }
+  for (const posts of [[], [searchPost(), searchPost({ id: 67890 })]]) {
+    const run = searchRun(posts);
+    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
+  }
+});
+
+test("Reuters search rejects unsafe thumbnail URLs", async () => {
+  for (const unsafe of [
+    image.replace("https:", "http:"), image.replace("storage.googleapis.com", "storage.googleapis.com.example"),
+    image.replace("media.mwcradio.com", "other-bucket"), image + "?unexpected=1", image + "#fragment",
+    "https://127.0.0.1/image.jpg",
+  ]) {
+    const run = searchRun([searchPost({ meta: { _thumbnail_url: unsafe } })]);
+    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters search respects social failure, request denial and cached search failures", async () => {
+  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }, { feedBody: "invalid" }]) {
+    const run = searchRun(undefined, options);
+    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
+    assert.deepEqual(run.requests.map(r => r.url), options.budget === 0 ? [] : [social]);
+  }
+  for (const options of [{ status: 403 }, { status: 302, location: searchUrl }, { body: "invalid" }]) {
+    const run = searchRun(undefined, options);
+    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
+    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
+    assert.deepEqual(run.requests.map(r => r.url), [social, searchUrl]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters search accepts an inserted connector in the partner slug", async () => {
+  const connectorSlug = originalSlug.replace("-friday", "-in-friday");
+  const run = searchRun([searchPost({ slug: connectorSlug, link: `https://wzuu.com/2026/12/17/${connectorSlug}/` })]);
+  assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), image);
+});
+
+test("Reuters search skips rewrites without enough original slug evidence", async () => {
+  for (const [url, headline] of [
+    [rewrittenArticle.replace(originalSlug, "example-retailers-major-deal"), rewrittenTitle],
+    [rewrittenArticle, rewrittenTitle.replace("Example", "Different")],
+    [rewrittenArticle, "Example shops announce funding changes nationwide"],
+    [rewrittenArticle, "Example retailers outline major financing deal on Saturday"],
+  ]) {
+    const run = searchRun();
+    assert.equal(await run.resolve(url, headline), "");
+    assert.deepEqual(run.requests.map(r => r.url), [social]);
   }
 });
