@@ -831,3 +831,73 @@ test("targeted publisher backfill rejects unsafe input and preserves the existin
   assert.equal((await handler(event)).updated, 0);
   assert.equal(stored.thumbnail, large);
 });
+
+for (const sub of ["politics", "news"]) {
+  test(`scheduled ${sub} replaces an NBC station tile only with a verified story cover`, async () => {
+    const tile = "https://media.nbcnewyork.com/2024/05/Tile-NBC-New-York.png?resize=1200%2C675";
+    const url = "https://www.nbcnewyork.com/new-york/example-story/1234567/";
+    const cover = "https://media.nbcnewyork.com/2026/01/example.jpg?fit=1200,800";
+    const xml = `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><link>${url}</link><guid isPermaLink="false">1234567</guid><media:content url="${cover}" type="image/jpeg" medium="image"><media:thumbnail url="${cover}" width="1200" height="800"/></media:content></item></channel></rss>`;
+    for (const width of [1200, 321, 320, null]) {
+      const stored = record({ sub, domain: "nbcnewyork.com", url, thumbnail: tile, thumbnailMeasuredWidth: 1200 });
+      const unrelated = record({
+        sub, _id: "unrelated", domain: "nbcnewyork.com", url: "https://www.nbcnewyork.com/new-york/other-story/7654321/",
+        thumbnail: "https://media.nbcnewyork.com/2026/01/other.jpg?fit=1200,800", thumbnailMeasuredWidth: 1200,
+      });
+      const requests = [];
+      const probes = [];
+      const handler = createFetchPosts({
+        scrapePostsImpl: async () => Object.assign([{ data: { ...stored, thumbnail: tile } }], { risingNavigations: 1 }),
+        mongooseClient: { connect: async () => {} }, newPostModel: model([stored, unrelated]), now: () => now, logger,
+        imageSourceImpl: (post, options) => imageSource(post, {
+          ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+          fetchImpl: async feed => {
+            requests.push(feed);
+            return { ok: true, status: 200, headers: new Headers({ "content-type": "application/rss+xml" }), text: async () => xml };
+          },
+        }),
+        fetchImageWidthImpl: async image => { probes.push(image); return width; },
+      });
+      await handler({ subreddit: sub, scheduled: true });
+      assert.equal(stored.thumbnail, width > 320 ? cover : tile);
+      assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+      assert.equal(unrelated.thumbnail, "https://media.nbcnewyork.com/2026/01/other.jpg?fit=1200,800");
+      assert.equal(unrelated.thumbnailQualityCheckedAt, undefined);
+      assert.deepEqual(requests, ["https://www.nbcnewyork.com/?rss=y"]);
+      assert.deepEqual(probes, [cover]);
+      await handler({ subreddit: sub, scheduled: true });
+      assert.equal(stored.thumbnail, width > 320 ? cover : tile);
+      assert.deepEqual(requests, ["https://www.nbcnewyork.com/?rss=y"]);
+      assert.deepEqual(probes, [cover]);
+    }
+  });
+}
+
+test("NBC New York requires a unique matching feed link, story ID and publisher image", async () => {
+  const url = "https://www.nbcnewyork.com/news/local/example/1234567";
+  const tile = "https://media.nbcnewyork.com/2024/05/Tile-NBC-New-York.png";
+  const photo = "https://media.nbcnewyork.com/2026/01/example.jpg?quality=85&#038;fit=1200,800";
+  const entry = '<item><link>' + url + '/</link><guid>1234567</guid>' +
+    '<media:content type="image/jpeg" medium="image" url="' + photo + '"/></item>';
+  for (const item of [
+    entry, entry + entry, entry.replace("local", "other"), entry.replace("<guid>1234567", "<guid>2345678"),
+    entry.replace(photo, tile), entry.replace(photo, photo.replace("media.", "other.")),
+    entry.replace(photo, photo.replace("https:", "http:")), entry.replace("image/jpeg", "video/mp4"),
+  ]) {
+    const calls = [];
+    const options = {
+      publisherOnly: true, takePublisherRequest: () => true,
+      resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async feed => {
+        calls.push(feed);
+        return { ok: true, headers: new Headers({ "content-type": "text/xml" }), text: async () => '<rss>' + item + '</rss>' };
+      },
+      fetchArticleImageImpl: async () => "unexpected article request",
+    };
+    for (const sub of ["politics", "news"]) {
+      const result = await imageSource({ sub, url: url + "?ref=story", thumbnail: tile }, options);
+      assert.equal(result, item === entry ? photo.replace("&#038;", "&") : "");
+    }
+    assert.deepEqual(calls, ["https://www.nbcnewyork.com/?rss=y"]);
+  }
+});
