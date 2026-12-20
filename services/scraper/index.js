@@ -15,6 +15,8 @@ const {
   isExternalLinkPost,
   isPublisherUrl,
   SMALL_THUMBNAIL_PATTERN,
+  NBC_NY_TILE,
+  nbcNewYorkPath,
   fetchImageWidth,
   imageSource,
   redditImageSource,
@@ -191,6 +193,10 @@ const findMissingThumbnailPosts = async (
     url: { $exists: true, $ne: "" },
     $or: [
       ...missingThumbnailFilter().$or,
+      ...(publisherOnly && useWaitOrder ? [{
+        thumbnail: { $regex: NBC_NY_TILE.source, $options: "i" },
+        url: { $regex: "^https://(?:www\\.)?nbcnewyork\\.com/", $options: "i" },
+      }] : []),
       { $and: [
         { thumbnail: { $regex: SMALL_THUMBNAIL_PATTERN, $options: "i" } },
         { is_gallery: { $ne: true } },
@@ -245,6 +251,7 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
     if (thumbnailCandidate || data.thumbnailCandidate) fields.thumbnailCandidate = thumbnailCandidate || null;
   }
   if (thumbnail) {
+    if (NBC_NY_TILE.test(thumbnail) && hasUsableThumbnail(expectedThumbnail)) return null;
     const candidateWidth = imageUrlWidth(thumbnail);
     const storedWidth = imageUrlWidth(expectedThumbnail);
     if (hasExpectedThumbnail && candidateWidth && storedWidth && candidateWidth < storedWidth) return null;
@@ -384,7 +391,8 @@ const backfillMissingPostImages = async (
     if (!shouldTrackImageResolution(post) || job?.imageAttemptedKeys?.has(imageWorkKey(post))) return;
     if (publisherOnly && (!isExternalLinkPost(post) || !isPublisherUrl(getPostUrl(post)))) return;
     const qualityCheck = hasUsableThumbnail(post.thumbnail);
-    if (qualityCheck && (!isSmallRedditThumbnail(post.thumbnail) || !isExternalLinkPost(post))) return;
+    const stationTile = publisherRequestBudget && NBC_NY_TILE.test(post.thumbnail) && Boolean(nbcNewYorkPath(getPostUrl(post)));
+    if (qualityCheck && ((!stationTile && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
     const publisher = publisherRequestBudget?.usageFor(getPostUrl(post));
     if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
@@ -407,7 +415,7 @@ const backfillMissingPostImages = async (
     if (qualityCheck || publisherOnly) {
       let measuredWidth = null;
       let thumbnailCandidate;
-      if (thumbnail && thumbnail !== post.thumbnail && (!publisherOnly || isPublisherUrl(thumbnail))) {
+      if (thumbnail && thumbnail !== post.thumbnail && !NBC_NY_TILE.test(thumbnail) && (!publisherOnly || isPublisherUrl(thumbnail))) {
         const priorWidth = post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail) ?? 320;
         if (publisherRequestBudget) {
           publisher.imageChecks += 1;
@@ -431,7 +439,8 @@ const backfillMissingPostImages = async (
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : { onImageFailure }) }
           : undefined);
         const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
-        if (imageWidth !== null && imageWidth > priorWidth) measuredWidth = imageWidth;
+        // A story photo can replace the station tile even when the tile is wider.
+        if (imageWidth !== null && imageWidth > (stationTile ? 320 : priorWidth)) measuredWidth = imageWidth;
         if (publisherOnly && !measuredWidth) {
           logStructured(logger, {
             eventType: thumbnailCandidate ? "POST_IMAGE_BACKFILL_BROWSER_CHECK" : "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED",

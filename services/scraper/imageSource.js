@@ -73,6 +73,8 @@ const imageUrlWidth = (url) => {
 
 const SMALL_THUMBNAIL_PATTERN = "^https?://(?![^#]*[?&]width=[^#]*[?&]width=)(?:(?:[a-z0-9-]+\\.)?thumbs\\.redditmedia\\.com/[^#]*|[^#]*[?&]width=(?:[1-9]|[1-9][0-9]|[12][0-9]{2}|3[01][0-9]|320)(?:&[^#]*)?)$";
 
+const NBC_NY_TILE = /^https:\/\/media\.nbcnewyork\.com\/\d{4}\/\d{2}\/Tile-NBC-New-York\.png(?:[?#].*)?$/i;
+
 const isSmallRedditThumbnail = (url) => {
   if (!hasUsableThumbnail(url)) return false;
   try {
@@ -1083,6 +1085,13 @@ const lgbtqNationArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const nbcNewYorkPath = value => {
+  const url = URL.parse(value);
+  if (!url || !["www.nbcnewyork.com", "nbcnewyork.com"].includes(url.hostname) ||
+      !isPublisherUrl(value, { httpsOnly: true }) || !/^\/(?:[a-z0-9-]+\/)+\d+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const kansasReflectorArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || url.hostname !== "kansasreflector.com" ||
@@ -1164,6 +1173,7 @@ const fiveNewsArticlePath = (value) => {
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.nbcnewyork.com/?rss=y", articlePath: nbcNewYorkPath, imageHost: "media.nbcnewyork.com" },
   { url: "https://www.5newsonline.com/feeds/syndication/rss/news", articlePath: fiveNewsArticlePath,
     imageHost: "media.tegna-media.com", enclosurePath: "/assets/KFSM/images/" },
   { url: ATLANTIC_FEED, articlePath: atlanticArticlePath, imageHost: "cdn.theatlantic.com", atom: true },
@@ -1253,6 +1263,18 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
       if (image) images.set(article, image);
+      continue;
+    }
+    if (articlePath === nbcNewYorkPath) {
+      const id = item.match(/<guid\b[^>]*>\s*(\d+)\s*<\/guid>/i)?.[1];
+      const tags = item.match(/<media:content\b[^>]*>/gi);
+      if (!id || !article.endsWith("/" + id) || tags?.length !== 1) continue;
+      const { url, medium, type } = parseAttributes(tags[0]);
+      const image = URL.parse(url);
+      if (medium !== "image" || !/^image\/(?:jpeg|png|webp)$/i.test(type) || image?.hostname !== imageHost ||
+          !/^\/\d{4}\/\d{2}\/[^/]+\.(?:jpe?g|png|webp)$/i.test(image.pathname) || NBC_NY_TILE.test(url) ||
+          !isPublisherUrl(url, { httpsOnly: true })) continue;
+      images.set(article, images.has(article) ? "" : image.href);
       continue;
     }
     if (articlePath === peopleArticlePath) {
@@ -1458,6 +1480,7 @@ const imageSource = async (data, options = {}) => {
         }
         return image;
       }
+      if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
       if (feed.url === AP_TOP_STORIES_FEED) return "";
       // AP article paths omit the section. Check Health only after a valid US News miss.
       if (feed.url === AP_US_NEWS_FEED && images) continue;
@@ -1495,6 +1518,8 @@ module.exports = {
   isExternalLinkPost,
   isPublisherUrl,
   SMALL_THUMBNAIL_PATTERN,
+  NBC_NY_TILE,
+  nbcNewYorkPath,
   fetchImageWidth,
   imageWidthFromBytes,
   redditImageSource,
