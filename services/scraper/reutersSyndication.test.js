@@ -1,0 +1,133 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { imageSource } = require("./imageSource");
+
+const title = "Example council's officials review public funding after annual community vote";
+const slug = "example-councils-officials-review-public-funding-after-annual-community-vote";
+const article = `https://www.reuters.com/world/example/${slug}-2026-12-18/`;
+const partner = `https://wzuu.com/2026/12/18/${slug}/`;
+const social = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=reuters.com&limit=50&filter=posts_no_replies";
+const image = "https://storage.googleapis.com/media.mwcradio.com/mimesis/2026-12/18/2026-12-18T120000Z_1_LYNXMPEMBH001_RTROPTP_3_EXAMPLE-COUNCIL.JPG";
+
+function fixture({ canonical = partner, ogImage = image, ...changes } = {}) {
+  const data = {
+    "@context": "https://schema.org", "@type": "NewsArticle", headline: title,
+    image: [image], datePublished: "2026-12-18T12:00:00+00:00",
+    author: [{ "@type": "Person", name: "Thomson Reuters" }], ...changes,
+  };
+  return `<html><head><meta property="og:url" content="${canonical}"><meta property="og:image" content="${ogImage}"><script type="application/ld+json">${JSON.stringify(data)}</script></head></html>`;
+}
+
+function setup({ body = fixture(), expectedPartner = partner, budget = 2, feedStatus = 200, feedBody = '{"feed":[]}', status = 200, location } = {}) {
+  const requests = [];
+  let articles = 0;
+  const options = {
+    publisherOnly: true, allowRssFallback: false,
+    takePublisherRequest: () => requests.length < budget,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchImpl: async (url, request) => {
+      requests.push({ url, method: request.method || "GET" });
+      assert.equal(request.redirect, "manual");
+      assert.equal(request.method || "GET", "GET");
+      const isFeed = url === social;
+      if (!isFeed) assert.equal(url, expectedPartner);
+      const code = isFeed ? feedStatus : status;
+      return { ok: code >= 200 && code < 300, status: code,
+        headers: new Headers({ "content-type": isFeed ? "application/json" : "text/html", ...(location ? { location } : {}) }),
+        text: async () => isFeed ? feedBody : body };
+    },
+    fetchArticleImageImpl: async () => { articles += 1; return ""; },
+  };
+  return { requests, get articles() { return articles; },
+    resolve: (url = article, headline = title) => imageSource({ sub: "news", url, title: headline }, options) };
+}
+const expected = [{ url: social, method: "GET" }, { url: partner, method: "GET" }];
+
+test("Reuters uses a matching credited syndication cover after a successful social miss and caches both requests", async () => {
+  const run = setup();
+  assert.equal(await run.resolve(), image);
+  assert.equal(await run.resolve(), image);
+  assert.deepEqual(run.requests, expected);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters checks the complete wire headline when its slug omits connectors and the final word", async () => {
+  const headline = title.replace("funding", "funding for") + " concludes";
+  const canonical = partner.replace("funding-", "funding-for-").replace("vote/", "vote-concludes/");
+  const run = setup({ expectedPartner: canonical, body: fixture({ canonical, headline: headline.replace("'", "’") }) });
+  assert.equal(await run.resolve(article, headline), image);
+  assert.deepEqual(run.requests.map(r => r.url), [social, canonical]);
+});
+
+test("Reuters requires the full normalized ASCII headline and a matching dated URL slug", async () => {
+  for (const [url, headline] of [
+    [article.replace(slug, slug + "-other"), title],
+    [article, "Different officials review public funding after annual community vote"],
+    [article, "Example council reviews funds"],
+    [article, title.replace("Example", "Éxample")],
+  ]) {
+    const run = setup();
+    assert.equal(await run.resolve(url, headline), "");
+    assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters does not request syndication after failed social lookup or denied budget", async () => {
+  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }, { feedStatus: 429 }, { feedBody: "invalid" }]) {
+    const run = setup(options);
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, options.budget === 0 ? [] : [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters rejects incomplete, unrelated or conflicting syndication metadata", async () => {
+  for (const changes of [
+    { headline: "Different council officials review funding after another community vote" },
+    { datePublished: "2026-12-19T00:00:00Z" },
+    { datePublished: "2026-12-18T23:30:00-02:00" },
+    { author: [{ name: "Example News" }] }, { author: [] },
+    { image: [image, image.replace("COUNCIL", "OTHER")] }, { image: [] },
+    { ogImage: image.replace("COUNCIL", "OTHER") },
+    { canonical: partner + "other/" },
+    { canonical: partner.replace("wzuu.com", "wzuu.com.example") },
+    { canonical: partner.replace("https:", "http:") },
+  ]) {
+    const run = setup({ body: fixture(changes) });
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, expected);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters rejects unsafe or unrelated image URLs even when metadata agrees", async () => {
+  for (const unsafe of [
+    image.replace("https:", "http:"),
+    image.replace("storage.googleapis.com", "storage.googleapis.com.example"),
+    image.replace("storage.googleapis.com", "user@storage.googleapis.com"),
+    image.replace("storage.googleapis.com", "storage.googleapis.com:8443"),
+    image.replace("media.mwcradio.com", "other-bucket"),
+    image + "?unexpected=1", image + "#fragment",
+    "https://127.0.0.1/image.jpg",
+  ]) {
+    const run = setup({ body: fixture({ ogImage: unsafe, image: [unsafe] }) });
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, expected);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters does not follow syndication redirects or fetch article pages on a miss", async () => {
+  for (const options of [
+    { body: "<html></html>" }, { status: 403 }, { status: 404 },
+    { status: 302, location: partner },
+    { status: 301, location: "https://127.0.0.1/private" },
+  ]) {
+    const run = setup(options);
+    assert.equal(await run.resolve(), "");
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, expected);
+    assert.equal(run.articles, 0);
+  }
+});

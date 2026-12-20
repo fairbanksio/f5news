@@ -1338,7 +1338,8 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
     const response = await fetchImpl(url, {
       ...(feed.redirectOnly ? { method: "HEAD" } : {}),
       headers: feed.redirectOnly ? {} : {
-        Accept: feed.json ? "application/json" : url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
+        Accept: feed.json ? "application/json" : feed.html ? "text/html" :
+          url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
         ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
@@ -1348,7 +1349,8 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
         return [301, 302, 303, 307, 308].includes(response.status) ? getHeader(response, "location") : null;
       }
       const type = getHeader(response, "content-type");
-      const expected = feed.json ? /^application\/json(?:;|$)/i : /\b(?:rss\+xml|xml)\b/i;
+      const expected = feed.json ? /^application\/json(?:;|$)/i :
+        feed.html ? /^text\/html(?:;|$)/i : /\b(?:rss\+xml|xml)\b/i;
       if (!response.ok || !expected.test(type)) return null;
       const body = await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES);
       return feed.parse ? feed.parse(body) : publisherFeedImages(body, feed);
