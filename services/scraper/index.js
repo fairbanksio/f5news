@@ -17,6 +17,7 @@ const {
   SMALL_THUMBNAIL_PATTERN,
   NBC_NY_TILE,
   nbcNewYorkPath,
+  nbcNewYorkPhoto,
   fetchImageWidth,
   imageSource,
   redditImageSource,
@@ -360,6 +361,20 @@ const saveOptionalThumbnail = async (newPostModel, post, thumbnail, subreddit, o
   }
 };
 
+// Separate scheduled jobs may have different RSS caches. Recheck the photo before saving it.
+const recentNbcPhoto = async (newPostModel, path, subreddit, now, deadline) => {
+  const after = now().getTime() - IMAGE_BACKFILL_LOOKBACK_SECONDS * 1000;
+  const urls = ["https://www.nbcnewyork.com", "https://nbcnewyork.com"].flatMap(origin =>
+    [origin + path, origin + path + "/"]);
+  const rows = await newPostModel.find({
+    sub: { $ne: subreddit }, url: { $in: urls }, created_utc: { $gt: Math.floor(after / 1000) },
+    thumbnailQualityCheckedAt: { $gt: new Date(after) }, thumbnailMeasuredWidth: { $gt: 320 },
+  }, { thumbnail: 1 }, persistenceOptions({ lean: true }, deadline)).limit(3);
+  if (rows.length === 3) return "";
+  const photos = new Set(rows.map(row => nbcNewYorkPhoto(row.thumbnail)).filter(Boolean));
+  return photos.size === 1 ? [...photos][0] : "";
+};
+
 const backfillMissingPostImages = async (
   subreddit,
   { imageSourceImpl = imageSource, fetchImageWidthImpl = fetchImageWidth, logger = console, newPostModel = newPost, now = () => new Date(), redactionValues = [], deadline, job, publisherOnly = false, publisherTarget,
@@ -391,8 +406,8 @@ const backfillMissingPostImages = async (
     if (!shouldTrackImageResolution(post) || job?.imageAttemptedKeys?.has(imageWorkKey(post))) return;
     if (publisherOnly && (!isExternalLinkPost(post) || !isPublisherUrl(getPostUrl(post)))) return;
     const qualityCheck = hasUsableThumbnail(post.thumbnail);
-    const stationTile = publisherRequestBudget && NBC_NY_TILE.test(post.thumbnail) && Boolean(nbcNewYorkPath(getPostUrl(post)));
-    if (qualityCheck && ((!stationTile && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
+    const tileArticlePath = publisherRequestBudget && NBC_NY_TILE.test(post.thumbnail) && nbcNewYorkPath(getPostUrl(post));
+    if (qualityCheck && ((!tileArticlePath && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
     const publisher = publisherRequestBudget?.usageFor(getPostUrl(post));
     if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
@@ -408,7 +423,16 @@ const backfillMissingPostImages = async (
       return true;
     });
     let cbcImage;
-    const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, imageSourceImpl, logger, redactionValues, {
+    let cachedPhoto;
+    if (tileArticlePath) {
+      try {
+        cachedPhoto = await recentNbcPhoto(newPostModel, tileArticlePath, subreddit, now, deadline);
+      } catch (error) {
+        logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "nbc_photo_query", ...errorFields(error, redactionValues) });
+      }
+    }
+    const source = cachedPhoto ? () => cachedPhoto : imageSourceImpl;
+    const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, source, logger, redactionValues, {
       deadline, job, publisherOnly, takePublisherRequest, onCbcImage: (url, source) => { cbcImage = { url, source }; },
     });
     if (deferred) return;
@@ -440,7 +464,7 @@ const backfillMissingPostImages = async (
           : undefined);
         const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
         // A story photo can replace the station tile even when the tile is wider.
-        if (imageWidth !== null && imageWidth > (stationTile ? 320 : priorWidth)) measuredWidth = imageWidth;
+        if (imageWidth !== null && imageWidth > (tileArticlePath ? 320 : priorWidth)) measuredWidth = imageWidth;
         if (publisherOnly && !measuredWidth) {
           logStructured(logger, {
             eventType: thumbnailCandidate ? "POST_IMAGE_BACKFILL_BROWSER_CHECK" : "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED",
