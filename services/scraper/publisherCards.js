@@ -92,6 +92,41 @@ const matchesTitle = (title, cardTitle) => {
   return a.slice(a.indexOf(" ") + 1) === b;
 };
 
+const wireTitle = value => typeof value === "string" ? value.replaceAll("’", "'").trim() : "";
+
+const syndicatedReutersCover = async (path, title, load) => {
+  const [, slug, date] = path.split("/").pop().match(/^([a-z0-9-]+)-(\d{4}-\d{2}-\d{2})$/) || [];
+  const text = wireTitle(title);
+  if (!slug || slug.length < 40 || text.length > 180 || !/^[ -~]+$/.test(text)) return "";
+  const words = text.toLowerCase().replaceAll("'", "").split(/[^a-z0-9]+/).filter(Boolean);
+  if (words.length < 6) return "";
+  // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
+  const full = words.join("-");
+  const compact = words.filter(word => !["a", "an", "as", "at", "for", "in", "of", "the", "to"].includes(word)).join("-");
+  if (![full, compact].some(value => value === slug || (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug))) return "";
+
+  const url = "https://wzuu.com/" + date.replaceAll("-", "/") + "/" + full + "/";
+  const story = await load({
+    url, html: true,
+    parse(html) {
+      const scripts = [...html.matchAll(/<script\s+type="application\/ld\+json">([^<]+)<\/script>/gi)];
+      if (scripts.length !== 1) return null;
+      const item = JSON.parse(scripts[0][1]);
+      const published = Date.parse(item?.datePublished);
+      if (item?.["@type"] !== "NewsArticle" || item.author?.length !== 1 || item.author[0]?.name !== "Thomson Reuters" ||
+          !Array.isArray(item.image) || item.image.length !== 1 || !Number.isFinite(published) ||
+          new Date(published).toISOString().slice(0, 10) !== date) return null;
+      const image = item.image[0];
+      if (typeof image !== "string" ||
+          !/^https:\/\/storage\.googleapis\.com\/media\.mwcradio\.com\/mimesis\/\d{4}-\d{2}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{6}Z_\d+_LYNX[A-Z0-9]+_RTROPTP_\d+_[A-Z0-9_-]+\.JPG$/.test(image) ||
+          !html.includes('<meta property="og:url" content="' + url + '"') ||
+          !html.includes('<meta property="og:image" content="' + image + '"')) return null;
+      return { title: wireTitle(item.headline), image };
+    },
+  });
+  return story?.title === text ? story.image : "";
+};
+
 const findCover = async (articleUrl, title, load) => {
   const path = washingtonPostPath(articleUrl);
   if (path) {
@@ -124,6 +159,7 @@ const findCover = async (articleUrl, title, load) => {
     const matches = cards?.filter(({ original, card }) =>
       typeof card.uri === "string" && shortLink.test(card.uri) &&
       original.uri === card.uri && matchesTitle(title, card.title));
+    if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
     if (matches?.length !== 1) return "";
     const { uri, thumb } = matches[0].card;
     const destination = await load({ url: uri, redirectOnly: true });
