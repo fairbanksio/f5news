@@ -1092,6 +1092,13 @@ const nbcNewYorkPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const nbcNewYorkPhoto = value => {
+  const image = URL.parse(value);
+  if (image?.hostname !== "media.nbcnewyork.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{4}\/\d{2}\/[^/]+\.(?:jpe?g|png|webp)$/i.test(image.pathname) || NBC_NY_TILE.test(image.href)) return "";
+  return image.href;
+};
+
 const kansasReflectorArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || url.hostname !== "kansasreflector.com" ||
@@ -1270,11 +1277,9 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const tags = item.match(/<media:content\b[^>]*>/gi);
       if (!id || !article.endsWith("/" + id) || tags?.length !== 1) continue;
       const { url, medium, type } = parseAttributes(tags[0]);
-      const image = URL.parse(url);
-      if (medium !== "image" || !/^image\/(?:jpeg|png|webp)$/i.test(type) || image?.hostname !== imageHost ||
-          !/^\/\d{4}\/\d{2}\/[^/]+\.(?:jpe?g|png|webp)$/i.test(image.pathname) || NBC_NY_TILE.test(url) ||
-          !isPublisherUrl(url, { httpsOnly: true })) continue;
-      images.set(article, images.has(article) ? "" : image.href);
+      const image = nbcNewYorkPhoto(url);
+      if (!image || medium !== "image" || !/^image\/(?:jpeg|png|webp)$/i.test(type)) continue;
+      images.set(article, images.has(article) ? "" : image);
       continue;
     }
     if (articlePath === peopleArticlePath) {
@@ -1520,6 +1525,7 @@ module.exports = {
   SMALL_THUMBNAIL_PATTERN,
   NBC_NY_TILE,
   nbcNewYorkPath,
+  nbcNewYorkPhoto,
   fetchImageWidth,
   imageWidthFromBytes,
   redditImageSource,

@@ -901,3 +901,85 @@ test("NBC New York requires a unique matching feed link, story ID and publisher 
     assert.deepEqual(calls, ["https://www.nbcnewyork.com/?rss=y"]);
   }
 });
+
+const nbcCacheUrl = "https://www.nbcnewyork.com/new-york/example-story/1234567/";
+const nbcCacheTile = "https://media.nbcnewyork.com/2024/05/Tile-NBC-New-York.png";
+const nbcCachePhoto = "https://media.nbcnewyork.com/2026/01/example.jpg?fit=1200,800";
+const nbcCachedPost = (overrides = {}) => record({
+  _id: "cached", sub: "politics", domain: "nbcnewyork.com", url: nbcCacheUrl,
+  thumbnail: nbcCachePhoto, thumbnailMeasuredWidth: 1200, thumbnailQualityCheckedAt: now, ...overrides,
+});
+
+async function checkNbcCrossFeedCache(cached, width = 1200) {
+  const stored = record({ sub: "news", domain: "nbcnewyork.com", url: nbcCacheUrl, thumbnail: nbcCacheTile });
+  const feeds = [];
+  const probes = [];
+  const fallback = "https://media.nbcnewyork.com/2026/01/rss.jpg";
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: { ...stored } }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, logger, now: () => now,
+    newPostModel: model([stored, ...cached]),
+    imageSourceImpl: (post, options) => imageSource(post, {
+      ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async feed => {
+        feeds.push(feed);
+        return { ok: true, status: 200, headers: new Headers({ "content-type": "application/rss+xml" }),
+          text: async () => `<rss><item><link>${nbcCacheUrl}</link><guid>1234567</guid><media:content url="${fallback}" type="image/jpeg" medium="image"/></item></rss>` };
+      },
+    }),
+    fetchImageWidthImpl: async (image, options) => {
+      probes.push(image);
+      assert.equal(options.publisherOnly, true);
+      return width;
+    },
+  });
+  await handler({ subreddit: "news", scheduled: true });
+  return { stored, feeds, probes, fallback };
+}
+
+test("scheduled News reuses a unique recent cross-feed NBC photo and verifies its width", async () => {
+  for (const url of [nbcCacheUrl, nbcCacheUrl.slice(0, -1), nbcCacheUrl.replace("www.", ""),
+    nbcCacheUrl.replace("www.", "").slice(0, -1)]) {
+    const result = await checkNbcCrossFeedCache([nbcCachedPost({ url })]);
+    assert.equal(result.stored.thumbnail, nbcCachePhoto);
+    assert.deepEqual(result.feeds, []);
+    assert.deepEqual(result.probes, [nbcCachePhoto]);
+  }
+  const duplicate = await checkNbcCrossFeedCache([nbcCachedPost(), nbcCachedPost({ _id: "duplicate", sub: "worldnews" })]);
+  assert.equal(duplicate.stored.thumbnail, nbcCachePhoto);
+  assert.deepEqual(duplicate.feeds, []);
+});
+
+test("scheduled News falls back to RSS for unusable or conflicting NBC cached covers", async () => {
+  const cutoff = new Date(now.getTime() - 8 * 3600 * 1000);
+  for (const cached of [
+    [nbcCachedPost(), nbcCachedPost(), nbcCachedPost()],
+    [nbcCachedPost({ thumbnail: nbcCacheTile })],
+    [nbcCachedPost({ thumbnailMeasuredWidth: undefined })],
+    [nbcCachedPost({ thumbnailMeasuredWidth: 320 })],
+    [nbcCachedPost({ thumbnailQualityCheckedAt: undefined })],
+    [nbcCachedPost({ thumbnailQualityCheckedAt: cutoff })],
+    [nbcCachedPost({ created_utc: cutoff.getTime() / 1000 })],
+    [nbcCachedPost({ sub: "news" })],
+    [nbcCachedPost({ url: nbcCacheUrl.replace("example-story", "another-story") })],
+    [nbcCachedPost({ thumbnail: nbcCachePhoto.replace("media.", "other.") })],
+    [nbcCachedPost({ thumbnail: nbcCachePhoto.replace("https:", "http:") })],
+    [nbcCachedPost({ thumbnail: nbcCachePhoto.replace("example.jpg", "example.mp4") })],
+    [nbcCachedPost(), nbcCachedPost({ _id: "conflict", sub: "worldnews", thumbnail: nbcCachePhoto.replace("example.jpg", "other.jpg") })],
+  ]) {
+    const result = await checkNbcCrossFeedCache(cached);
+    assert.deepEqual(result.feeds, ["https://www.nbcnewyork.com/?rss=y"]);
+    assert.deepEqual(result.probes, [result.fallback]);
+    assert.equal(result.stored.thumbnail, result.fallback);
+  }
+});
+
+test("scheduled News keeps the NBC tile when a cached photo fails its fresh width check", async () => {
+  for (const width of [null, 320]) {
+    const result = await checkNbcCrossFeedCache([nbcCachedPost()], width);
+    assert.equal(result.stored.thumbnail, nbcCacheTile);
+    assert.deepEqual(result.feeds, []);
+    assert.deepEqual(result.probes, [nbcCachePhoto]);
+    assert.equal(result.stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  }
+});
