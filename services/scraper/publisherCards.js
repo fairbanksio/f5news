@@ -94,6 +94,41 @@ const matchesTitle = (title, cardTitle) => {
 
 const wireTitle = value => typeof value === "string" ? value.replaceAll("’", "'").trim() : "";
 
+const isWireImage = image => typeof image === "string" &&
+  /^https:\/\/storage\.googleapis\.com\/media\.mwcradio\.com\/mimesis\/\d{4}-\d{2}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{6}Z_\d+_LYNX[A-Z0-9]+_RTROPTP_\d+_[A-Z0-9_-]+\.JPG$/.test(image);
+
+const compactSlug = words => words.filter(word =>
+  !["a", "an", "as", "at", "for", "in", "of", "the", "to"].includes(word)).join("-");
+
+const WZUU_REUTERS_AUTHOR = 1794118;
+const updatedReutersCover = async (slug, date, title, words, load) => {
+  const original = slug.split("-");
+  const shared = new Set(words.filter(word => word.length >= 5 && original.includes(word)));
+  if (original.length < 6 || original[0] !== words[0] || shared.size < 2 ||
+      words.filter(word => word.length >= 4 && !original.includes(word)).length < 2) return "";
+
+  // Updated headlines can retain the original slug. The partner's permalink uses local time.
+  const posts = await load({
+    url: "https://wzuu.com/wp-json/wp/v2/posts?search=" + encodeURIComponent(title) + "&per_page=2",
+    json: true, parse: JSON.parse,
+  });
+  if (!Array.isArray(posts)) return "";
+  const matches = posts.filter(post => {
+    if (post?.status !== "publish" || post.type !== "post" || post.author !== WZUU_REUTERS_AUTHOR ||
+        !/^<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) || wireTitle(post.title?.rendered) !== title ||
+        typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
+        typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
+        (post.slug !== slug && compactSlug(post.slug.split("-")) !== slug)) return false;
+    const published = Date.parse(post.date_gmt + "Z");
+    if (!Number.isFinite(published)) return false;
+    const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    return typeof post.date === "string" && post.date.startsWith(local + "T") &&
+      post.link === "https://wzuu.com/" + local.replaceAll("-", "/") + "/" + post.slug + "/";
+  });
+  const image = matches.length === 1 && matches[0].meta?._thumbnail_url;
+  return isWireImage(image) ? image : "";
+};
+
 const syndicatedReutersCover = async (path, title, load) => {
   const [, slug, date] = path.split("/").pop().match(/^([a-z0-9-]+)-(\d{4}-\d{2}-\d{2})$/) || [];
   const text = wireTitle(title);
@@ -102,8 +137,10 @@ const syndicatedReutersCover = async (path, title, load) => {
   if (words.length < 6) return "";
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
-  const compact = words.filter(word => !["a", "an", "as", "at", "for", "in", "of", "the", "to"].includes(word)).join("-");
-  if (![full, compact].some(value => value === slug || (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug))) return "";
+  const compact = compactSlug(words);
+  if (![full, compact].some(value => value === slug || (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug))) {
+    return updatedReutersCover(slug, date, text, words, load);
+  }
 
   const url = "https://wzuu.com/" + date.replaceAll("-", "/") + "/" + full + "/";
   const story = await load({
@@ -117,8 +154,7 @@ const syndicatedReutersCover = async (path, title, load) => {
           !Array.isArray(item.image) || item.image.length !== 1 || !Number.isFinite(published) ||
           new Date(published).toISOString().slice(0, 10) !== date) return null;
       const image = item.image[0];
-      if (typeof image !== "string" ||
-          !/^https:\/\/storage\.googleapis\.com\/media\.mwcradio\.com\/mimesis\/\d{4}-\d{2}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{6}Z_\d+_LYNX[A-Z0-9]+_RTROPTP_\d+_[A-Z0-9_-]+\.JPG$/.test(image) ||
+      if (!isWireImage(image) ||
           !html.includes('<meta property="og:url" content="' + url + '"') ||
           !html.includes('<meta property="og:image" content="' + image + '"')) return null;
       return { title: wireTitle(item.headline), image };
