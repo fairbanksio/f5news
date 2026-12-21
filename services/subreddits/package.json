@@ -16,9 +16,9 @@
   "license": "ISC",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "globals": "^17.15.0",
-    "serverless": "^4.48.0",
+    "serverless": "^4.49.0",
     "serverless-domain-manager": "^10.3.1"
   }
 }

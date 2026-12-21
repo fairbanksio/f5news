@@ -58,6 +58,44 @@ for (const { name, article, handle, shortHost, did, sub } of [
   }
   const expected = [{ url: social, method: "GET" }, { url: short, method: "HEAD" }];
 
+  if (name === "Financial Times") {
+    const fiveWords = "Example councillors reconsider regional funding";
+    const withTitle = headline => {
+      const entry = card();
+      entry.post.record.text = `${headline} ${short}`;
+      entry.post.record.embed.external.title = headline;
+      entry.post.embed.external.title = headline;
+      return entry;
+    };
+
+    test("Financial Times accepts a normalized five-word title only with an exact redirect", async () => {
+      for (const [location, result] of [
+        [article + "?tracking=fixture", thumb],
+        [article + "/other", ""],
+      ]) {
+        const run = setup({ feed: [withTitle(fiveWords)], location });
+        assert.equal(await run.resolve(article, fiveWords.toUpperCase() + "!"), result);
+        assert.deepEqual(run.requests, expected);
+        assert.equal(run.articles, 0);
+      }
+    });
+
+    test("Financial Times rejects ambiguous, extended and undersized five-word candidates before checking links", async () => {
+      for (const [feed, headline] of [
+        [[withTitle(fiveWords), withTitle(fiveWords)], fiveWords],
+        [[withTitle(fiveWords)], "The " + fiveWords],
+        [[withTitle("The " + fiveWords)], fiveWords],
+        [[withTitle("Small teams seek new goals")], "Small teams seek new goals"],
+        [[withTitle("Example councillors reconsider funding")], "Example councillors reconsider funding"],
+      ]) {
+        const run = setup({ feed });
+        assert.equal(await run.resolve(article, headline), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
+  }
+
   test(`${name} verifies an exact redirect destination and caches both bounded requests`, async () => {
     const run = setup();
     assert.equal(await run.resolve(article + "?source=post"), thumb);
