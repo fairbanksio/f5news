@@ -19,7 +19,7 @@
   "devDependencies": {
     "@aws-sdk/client-ssm": "^3.1189.0",
     "@eslint/js": "^10.0.1",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "^14.6.15",
     "@vitejs/plugin-react": "^6.3.1",
