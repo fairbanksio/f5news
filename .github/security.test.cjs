@@ -28,6 +28,40 @@ test('production jobs require main and preserve existing deployment authenticati
   }
 });
 
+test('weekly promotion watches only the merge commit push and never dispatches a second deployment', () => {
+  const workflow = readYaml('.github/workflows/weekly-develop-to-main.yml');
+  const steps = workflow.jobs.promote.steps;
+  const watch = steps.find(step => step.name === 'Wait for the main push deployment');
+  assert.equal(workflow.permissions.actions, 'read');
+  assert.ok(!steps.some(step => /gh workflow run/.test(step.run)));
+  assert.deepEqual(readYaml('.github/workflows/deploy.yml').on.push.branches, ['main']);
+  const mock = `
+    sleep() { :; }
+    gh() {
+      case "$1 $2" in
+        "pr view") [[ "$3" == "$PR_URL" && "$*" == *".mergeCommit.oid"* ]] || exit 2
+                   echo "$MERGE_SHA" ;;
+        "run list") [[ "$*" == *"--workflow deploy.yml"* && "$*" == *"--branch main"* &&
+                       "$*" == *"--event push"* && "$*" == *"--commit $MERGE_SHA"* ]] || exit 2
+                    echo "$RUN_ID" ;;
+        "run watch") [[ "$3" == 123 && "$*" == *"--exit-status"* ]] || exit 2
+                     echo watched
+                     return "$RESULT" ;;
+        *) exit 2 ;;
+      esac
+    }
+  `;
+  for (const [sha, id, result, expected] of [
+    ['abc', '123', '0', 0], ['abc', '123', '1', 1], ['', '123', '0', 1], ['abc', '', '0', 1],
+  ]) {
+    const run = spawnSync('bash', ['-ec', mock + watch.run], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, PR_URL: 'fixture', MERGE_SHA: sha, RUN_ID: id, RESULT: result },
+    });
+    assert.equal(run.status, expected, run.stderr);
+    assert.equal(run.stdout.trim(), sha && id ? 'watched' : '');
+  }
+});
+
 test('PR validation does not receive Terraform Cloud credentials', () => {
   const source = fs.readFileSync(path.join(root, '.github/workflows/pr-checks.yml'), 'utf8');
   assert.ok(!source.includes('TF_API_TOKEN'));
