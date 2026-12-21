@@ -1085,6 +1085,13 @@ const lgbtqNationArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const alNewsPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "www.al.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/news\/(?:[a-z-]+\/)?\d{4}\/\d{2}\/[a-z0-9-]+\.html$/.test(url.pathname)) return "";
+  return url.pathname;
+};
+
 const nbcNewYorkPath = value => {
   const url = URL.parse(value);
   if (!url || !["www.nbcnewyork.com", "nbcnewyork.com"].includes(url.hostname) ||
@@ -1180,6 +1187,7 @@ const fiveNewsArticlePath = (value) => {
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.al.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: alNewsPath, imageHost: "www.al.com" },
   { url: "https://www.nbcnewyork.com/?rss=y", articlePath: nbcNewYorkPath, imageHost: "media.nbcnewyork.com" },
   { url: "https://www.5newsonline.com/feeds/syndication/rss/news", articlePath: fiveNewsArticlePath,
     imageHost: "media.tegna-media.com", enclosurePath: "/assets/KFSM/images/" },
@@ -1270,6 +1278,19 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
       if (image) images.set(article, image);
+      continue;
+    }
+    if (articlePath === alNewsPath) {
+      const guid = item.match(/<guid\b[^>]*>([^<>]+)<\/guid>/i)?.[1]?.trim();
+      const tags = item.match(/<media:content\b[^>]*>/gi);
+      if (guid !== link || tags?.length !== 1) continue;
+      const { url, type, width } = parseAttributes(tags[0]);
+      const image = URL.parse(url);
+      const extension = image?.pathname.match(/^\/resizer\/v2\/[A-Z2-7]{26}\.([A-Za-z]+)$/)?.[1].toLowerCase();
+      if (!["jpg", "jpeg", "png"].includes(extension) || type !== (extension === "png" ? "image/png" : "image/jpeg") ||
+          image.hostname !== imageHost || !isPublisherUrl(url, { httpsOnly: true }) || !image.searchParams.get("auth") ||
+          !(Number(width) > 320) || !(Number(image.searchParams.get("height")) > 320)) continue;
+      images.set(article, images.has(article) ? "" : image.href);
       continue;
     }
     if (articlePath === nbcNewYorkPath) {
@@ -1486,7 +1507,7 @@ const imageSource = async (data, options = {}) => {
         return image;
       }
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
-      if (feed.url === AP_TOP_STORIES_FEED) return "";
+      if (feed.articlePath === alNewsPath || feed.url === AP_TOP_STORIES_FEED) return "";
       // AP article paths omit the section. Check Health only after a valid US News miss.
       if (feed.url === AP_US_NEWS_FEED && images) continue;
       break;
