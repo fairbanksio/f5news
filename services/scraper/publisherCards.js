@@ -84,10 +84,12 @@ const shortLinkFeeds = [
 ];
 
 const headline = value => typeof value === "string" ? value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() : "";
-const matchesTitle = (title, cardTitle) => {
+const matchesTitle = (title, cardTitle, feed) => {
   const [a, b] = [headline(title), headline(cardTitle)].sort((left, right) => right.length - left.length);
-  if (b.length < 30 || b.split(" ").length < 6) return false;
-  if (a === b) return true;
+  if (b.length < 30) return false;
+  const words = b.split(" ").length;
+  if (a === b) return words >= (feed === financialTimes ? 5 : 6);
+  if (words < 6) return false;
   // A shared headline can add one leading word. Only the redirect proves identity.
   return a.slice(a.indexOf(" ") + 1) === b;
 };
@@ -194,7 +196,7 @@ const findCover = async (articleUrl, title, load) => {
     const cards = await load(feed);
     const matches = cards?.filter(({ original, card }) =>
       typeof card.uri === "string" && shortLink.test(card.uri) &&
-      original.uri === card.uri && matchesTitle(title, card.title));
+      original.uri === card.uri && matchesTitle(title, card.title, feed));
     if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
     if (matches?.length !== 1) return "";
     const { uri, thumb } = matches[0].card;
