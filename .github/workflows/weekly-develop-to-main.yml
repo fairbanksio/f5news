@@ -8,9 +8,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: write
-  contents: write
-  pull-requests: write
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: weekly-develop-to-main
@@ -20,7 +21,7 @@ jobs:
   promote:
     name: Open and merge develop release PR
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Detect unreleased develop changes
@@ -109,7 +110,7 @@ jobs:
           # Enable GitHub's normal policy-gated auto-merge. It does not bypass
           # branch protection: GitHub merges only after every required check
           # remains successful on this exact release commit.
-          gh pr merge "$PR_URL" --merge --auto
+          gh pr merge "$PR_URL" --merge --auto --match-head-commit "$release_head_sha"
 
           # GitHub can take a moment to complete the protected auto-merge
           # after the final status arrives.
@@ -126,24 +127,29 @@ jobs:
             exit 1
           fi
 
-      - name: Dispatch and wait for deployment
+      - name: Wait for the main push deployment
         if: steps.changes.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PR_URL: ${{ steps.release.outputs.pr_url }}
         run: |
-          release_sha="$(gh api "repos/$GH_REPO/commits/main" --jq '.sha')"
-          gh workflow run Deploy --ref main
+          # The release token triggers Deploy on push. Watch the merge even if main advances.
+          release_sha="$(gh pr view "$PR_URL" --json mergeCommit --jq '.mergeCommit.oid // empty')"
+          if [ -z "$release_sha" ]; then
+            echo "Missing merge commit for $PR_URL" >&2
+            exit 1
+          fi
 
           for attempt in {1..30}; do
             run_id="$(gh run list \
-              --workflow Deploy \
+              --workflow deploy.yml \
               --branch main \
-              --event workflow_dispatch \
-              --limit 20 \
-              --json databaseId,headSha \
-              --jq ".[] | select(.headSha == \"$release_sha\") | .databaseId" \
-              | head -n 1)"
+              --event push \
+              --commit "$release_sha" \
+              --limit 1 \
+              --json databaseId \
+              --jq '.[0].databaseId // empty')"
             if [ -n "$run_id" ]; then
               break
             fi
