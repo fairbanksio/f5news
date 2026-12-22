@@ -19,6 +19,13 @@ const reutersPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const usaTodayPath = value => {
+  const url = URL.parse(value);
+  if (!url || url.origin !== "https://www.usatoday.com" || url.username || url.password ||
+      !/^\/story\/(?:[a-z0-9-]+\/)+\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/\d+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const alPoliticsPath = value => {
   const url = URL.parse(value);
   if (!url || !["https://www.al.com", "https://al.com"].includes(url.origin) || url.username || url.password || url.hash ||
@@ -79,6 +86,7 @@ const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersj
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
 
 const shortLinkFeeds = [
+  { articlePath: usaTodayPath, feed: authorFeed("usatoday.com", "did:plc:2h5oj7dfciesiknuazc3s3mo"), shortLink: /^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/ },
   { articlePath: financialTimesPath, feed: financialTimes, shortLink: /^https:\/\/ft\.trib\.al\/[a-zA-Z0-9]+$/ },
   { articlePath: reutersPath, feed: authorFeed("reuters.com", "did:plc:jbvnehrrdqoulco4rf5gxg5r"), shortLink: /^https:\/\/reut\.rs\/[a-zA-Z0-9]+$/ },
 ];
