@@ -5,6 +5,8 @@ const { imageSource } = require("./imageSource");
 const title = "Example officials review funding after public council vote";
 
 for (const { name, article, handle, shortHost, did, sub } of [
+  { name: "USA Today", article: "https://www.usatoday.com/story/news/politics/2026/12/21/example-officials-review-council-funding/12345678901/",
+    handle: "usatoday.com", shortHost: "bit.ly", did: "did:plc:2h5oj7dfciesiknuazc3s3mo", sub: "politics" },
   { name: "Financial Times", article: "https://www.ft.com/content/12345678-abcd-1234-abcd-123456789abc",
     handle: "financialtimes.com", shortHost: "ft.trib.al", did: "did:plc:5u54z2qgkq43dh2nzwzdbbhb", sub: "politics" },
   { name: "Reuters", article: "https://www.reuters.com/legal/government/example-officials-review-council-funding-2026-12-18/",
