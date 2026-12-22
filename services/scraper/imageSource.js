@@ -1085,6 +1085,13 @@ const lgbtqNationArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const fastCompanyPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "www.fastcompany.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/\d{8}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const alNewsPath = value => {
   const url = URL.parse(value);
   if (url?.hostname !== "www.al.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
@@ -1187,6 +1194,7 @@ const fiveNewsArticlePath = (value) => {
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://feeds.feedburner.com/fastcompany/headlines", articlePath: fastCompanyPath, imageHost: "images.fastcompany.com" },
   { url: "https://www.al.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: alNewsPath, imageHost: "www.al.com" },
   { url: "https://www.nbcnewyork.com/?rss=y", articlePath: nbcNewYorkPath, imageHost: "media.nbcnewyork.com" },
   { url: "https://www.5newsonline.com/feeds/syndication/rss/news", articlePath: fiveNewsArticlePath,
@@ -1278,6 +1286,23 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
       if (image) images.set(article, image);
+      continue;
+    }
+    if (articlePath === fastCompanyPath) {
+      const guid = item.match(/<guid\b[^>]*>([^<>]+)<\/guid>/i)?.[1]?.trim();
+      const tags = item.match(/<media:content\b[^>]*>/gi);
+      const enclosures = item.match(/<enclosure\b[^>]*>/gi);
+      if (guid !== link || tags?.length !== 1 || enclosures?.length !== 1) continue;
+      const { url, type, medium, width } = parseAttributes(tags[0]);
+      const enclosure = parseAttributes(enclosures[0]);
+      const image = URL.parse(url);
+      if (image?.hostname !== imageHost || !isPublisherUrl(url, { httpsOnly: true }) ||
+          !/^\/image\/upload\/.+\.(?:jpe?g|png)$/i.test(image.pathname) || !(Number(width) > 320) ||
+          medium !== "image" || type !== (/\.png$/i.test(image.pathname) ? "image/png" : "image/jpeg") ||
+          enclosure.url !== url || enclosure.type !== type) continue;
+      const id = image.pathname.split("/").pop().match(/(?:^|-)(\d{8})(?:-|\.)/)?.[1];
+      if (id && id !== article.split("/")[1]) continue;
+      images.set(article, images.has(article) ? "" : image.href);
       continue;
     }
     if (articlePath === alNewsPath) {
@@ -1507,7 +1532,7 @@ const imageSource = async (data, options = {}) => {
         return image;
       }
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
-      if (feed.articlePath === alNewsPath || feed.url === AP_TOP_STORIES_FEED) return "";
+      if (feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath || feed.url === AP_TOP_STORIES_FEED) return "";
       // AP article paths omit the section. Check Health only after a valid US News miss.
       if (feed.url === AP_US_NEWS_FEED && images) continue;
       break;
