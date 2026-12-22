@@ -6,6 +6,7 @@ const { imageSource } = require("./imageSource");
 const apUs = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
 const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
 const apTop = "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss";
+const apBusiness = "https://flipboard.com/@associatedpress/business-and-finance-pbj3bpclz.rss";
 const apPolitics = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const scmpFeed = "https://www.scmp.com/rss/5/feed/";
 const apStory = "https://apnews.com/article/dengue-update-91138957e88833c03ef09dc1ba7c5d7c";
@@ -128,8 +129,8 @@ test("AP World News shares Top Stories across exact matches and skips article re
   assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss"]);
 });
 
-test("AP News uses cached Top Stories on even UTC hours after an exact US News miss", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 2) });
+test("AP News uses cached Top Stories after a US News miss on its rotation", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 3) });
   const requests = [];
   const options = {
     ...scheduled,
@@ -145,6 +146,27 @@ test("AP News uses cached Top Stories on even UTC hours after an exact US News m
   assert.equal(await imageSource({ sub: "news", url: apStory + "?ref=share" }, options), apImage);
   assert.equal(await imageSource({ sub: "news", url: apStory.replace("dengue-update", "unrelated") }, options), "");
   assert.deepEqual(requests, [apTop, apUs]);
+});
+
+test("AP News shares Business covers across exact matches within two lookups", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 23) });
+  const requests = [];
+  const story = apStory.replace("dengue-update", "company-merger");
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 2,
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(url === apBusiness ? item(story + "?utm_source=flipboard", media(apImage, 1200)) : "",
+        "http://search.yahoo.com/mrss/");
+    },
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+  };
+  const cover = url => imageSource({ sub: "news", url }, options);
+  assert.equal(await cover(story.replace("9113", "7331")), "");
+  assert.equal(await cover(story), apImage);
+  assert.equal(await cover(story + "?ref=share"), apImage);
+  assert.deepEqual(requests, [apUs, apBusiness]);
 });
 
 test("AP News stops without article requests when feeds miss or requests are restricted", async t => {
