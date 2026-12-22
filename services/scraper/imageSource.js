@@ -1087,6 +1087,13 @@ const lgbtqNationArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const politicoPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "www.politico.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/news\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+-\d{8}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const fastCompanyPath = value => {
   const url = URL.parse(value);
   if (url?.hostname !== "www.fastcompany.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
@@ -1198,6 +1205,7 @@ const fiveNewsArticlePath = (value) => {
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://rss.politico.com/white-house.xml", articlePath: politicoPath, imageHost: "static.politico.com", feedOnly: true },
   { url: "https://feeds.feedburner.com/fastcompany/headlines", articlePath: fastCompanyPath, imageHost: "images.fastcompany.com" },
   { url: "https://www.al.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: alNewsPath, imageHost: "www.al.com" },
   { url: "https://www.nbcnewyork.com/?rss=y", articlePath: nbcNewYorkPath, imageHost: "media.nbcnewyork.com" },
@@ -1294,6 +1302,19 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
       if (image) images.set(article, articlePath === euromaidanPath && images.has(article) ? "" : image);
+      continue;
+    }
+    if (articlePath === politicoPath) {
+      const media = item.match(/<media:content\b[^>]*>/gi);
+      const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
+      if (media?.length !== 1 || thumbnails?.length !== 1 || item.match(/<link\s*>/gi)?.length !== 1) continue;
+      const { type, url } = parseAttributes(media[0]);
+      const image = URL.parse(url);
+      if (type !== "image/jpeg" || parseAttributes(thumbnails[0]).url !== url ||
+          image?.hostname !== imageHost || !isPublisherUrl(url, { httpsOnly: true }) ||
+          !/^\/[\da-f]{2}\/[\da-f]{2}\/[\da-f]{28}\/[\w.-]+\.jpe?g$/i.test(image.pathname) ||
+          /politico-cms-shared-graphic/i.test(image.pathname)) continue;
+      images.set(article, images.has(article) ? "" : image.href);
       continue;
     }
     if (articlePath === fastCompanyPath) {
