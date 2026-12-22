@@ -1209,13 +1209,12 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
   { url: AP_US_NEWS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
-  { url: AP_HEALTH_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: AP_TOP_STORIES_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "worldnews" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
-  ...["upshot", "us", "technology"].map(section => ({
+  ...["upshot", "us", "technology", "business"].map(section => ({
     url: `${NYT_RSS_BASE}${NYT_SECTION_FEEDS.get(section)}.xml`,
-    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com",
+    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: section === "business",
   })),
   { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
@@ -1539,10 +1538,15 @@ const imageSource = async (data, options = {}) => {
         return image;
       }
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
-      if (feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
+      if (feed.url === AP_US_NEWS_FEED) {
+        if (!images) return "";
+        // News has one AP lookup left. Alternate feeds on successive hourly runs.
+        const url = new Date().getUTCHours() % 2 === 0 ? AP_TOP_STORIES_FEED : AP_HEALTH_FEED;
+        const fallback = await load({ ...feed, url });
+        return fallback?.get(article) || "";
+      }
+      if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
           feed.articlePath === euromaidanPath || feed.url === AP_TOP_STORIES_FEED) return "";
-      // AP article paths omit the section. Check Health only after a valid US News miss.
-      if (feed.url === AP_US_NEWS_FEED && images) continue;
       break;
     }
   }

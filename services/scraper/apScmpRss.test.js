@@ -5,6 +5,7 @@ const { imageSource } = require("./imageSource");
 
 const apUs = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
 const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
+const apTop = "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss";
 const apPolitics = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const scmpFeed = "https://www.scmp.com/rss/5/feed/";
 const apStory = "https://apnews.com/article/dengue-update-91138957e88833c03ef09dc1ba7c5d7c";
@@ -22,7 +23,8 @@ const scheduled = {
   resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
 };
 
-test("AP US News caches exact covers for later cards even after a Health miss uses the last lookup", async () => {
+test("AP US News caches exact covers for later cards even after a Health miss uses the last lookup", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
   const requests = [];
   const another = apStory.replace("dengue-update", "different-story").replace("9113", "7331");
   const options = {
@@ -56,7 +58,8 @@ test("AP US News hits use one lookup and never substitute related stories", asyn
   assert.deepEqual(requests, [apUs]);
 });
 
-test("AP Health matches the exact News post and accepts only the AP image on Flipboard", async () => {
+test("AP Health matches the exact News post and accepts only the AP image on Flipboard", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
   let remaining = 2;
   const requests = [];
   const options = {
@@ -123,6 +126,49 @@ test("AP World News shares Top Stories across exact matches and skips article re
   assert.equal(await cover(apStory + "?ref=share"), apImage);
   assert.equal(await cover(other), photo);
   assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss"]);
+});
+
+test("AP News uses cached Top Stories on even UTC hours after an exact US News miss", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 2) });
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 2,
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(url === apTop ? item(apStory, media(apImage, 1200)) : "",
+        "http://search.yahoo.com/mrss/");
+    },
+    fetchArticleImageImpl: async () => "unexpected article fallback",
+  };
+  assert.equal(await imageSource({ sub: "worldnews", url: apStory }, options), apImage);
+  assert.equal(await imageSource({ sub: "news", url: apStory + "?ref=share" }, options), apImage);
+  assert.equal(await imageSource({ sub: "news", url: apStory.replace("dengue-update", "unrelated") }, options), "");
+  assert.deepEqual(requests, [apTop, apUs]);
+});
+
+test("AP News stops without article requests when feeds miss or requests are restricted", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
+  for (const scenario of ["miss", "denied", "second denied", "403", "429", "500", "failure"]) {
+    await t.test(scenario, async () => {
+      const requests = [];
+      const expected = scenario === "denied" ? [] : scenario === "miss" ? [apUs, apFeed] : [apUs];
+      const options = {
+        ...scheduled,
+        takePublisherRequest: () => scenario !== "denied" &&
+          (scenario !== "second denied" || requests.length === 0),
+        fetchImpl: async url => {
+          requests.push(url);
+          if (scenario === "failure") throw new Error("Synthetic feed failure");
+          if (/^\d+$/.test(scenario)) return { ok: false, status: Number(scenario), headers: { get: () => null } };
+          return xml("", "http://search.yahoo.com/mrss/");
+        },
+        fetchArticleImageImpl: async () => "unexpected article fallback",
+      };
+      assert.equal(await imageSource({ sub: "news", url: apStory }, options), "");
+      assert.deepEqual(requests, expected);
+    });
+  }
 });
 
 test("SCMP World uses the final RSS endpoint and keeps its transformed publisher image", async () => {
