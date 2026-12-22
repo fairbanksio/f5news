@@ -1108,6 +1108,13 @@ const alNewsPath = value => {
   return url.pathname;
 };
 
+const siLivePath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "www.silive.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/[a-z0-9-]+\/\d{4}\/\d{2}\/[a-z0-9-]+\.html$/.test(url.pathname)) return "";
+  return url.pathname;
+};
+
 const nbcNewYorkPath = value => {
   const url = URL.parse(value);
   if (!url || !["www.nbcnewyork.com", "nbcnewyork.com"].includes(url.hostname) ||
@@ -1208,6 +1215,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: "https://rss.politico.com/white-house.xml", articlePath: politicoPath, imageHost: "static.politico.com", feedOnly: true },
   { url: "https://feeds.feedburner.com/fastcompany/headlines", articlePath: fastCompanyPath, imageHost: "images.fastcompany.com" },
   { url: "https://www.al.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: alNewsPath, imageHost: "www.al.com" },
+  { url: "https://www.silive.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: siLivePath, imageHost: "www.silive.com", feedOnly: true },
   { url: "https://www.nbcnewyork.com/?rss=y", articlePath: nbcNewYorkPath, imageHost: "media.nbcnewyork.com" },
   { url: "https://www.5newsonline.com/feeds/syndication/rss/news", articlePath: fiveNewsArticlePath,
     imageHost: "media.tegna-media.com", enclosurePath: "/assets/KFSM/images/" },
@@ -1334,7 +1342,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       images.set(article, images.has(article) ? "" : image.href);
       continue;
     }
-    if (articlePath === alNewsPath) {
+    if (articlePath === alNewsPath || articlePath === siLivePath) {
       const guid = item.match(/<guid\b[^>]*>([^<>]+)<\/guid>/i)?.[1]?.trim();
       const tags = item.match(/<media:content\b[^>]*>/gi);
       if (guid !== link || tags?.length !== 1) continue;
