@@ -33,6 +33,9 @@ for (const [name, url, feed, image, imageMarkup] of [
   ["NYT Technology", "https://www.nytimes.com/2026/12/07/technology/example.html",
     "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", "https://static01.nyt.com/images/technology.jpg",
     '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/technology.jpg" width="1800" />'],
+  ["NYT Business", "https://www.nytimes.com/2026/12/07/business/energy-environment/example.html",
+    "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml", "https://static01.nyt.com/images/energy.jpg",
+    '<media:content height="1799" medium="image" url="https://static01.nyt.com/images/energy.jpg" width="1800" />'],
   ["NYT US", "https://www.nytimes.com/2026/12/07/us/politics/example.html", "https://rss.nytimes.com/services/xml/rss/nyt/US.xml",
     "https://static01.nyt.com/images/us.jpg",
     '<media:content url="https://static01.nyt.com/images/small.jpg" medium="image" width="320" />' +
@@ -70,6 +73,23 @@ for (const [name, url, feed, image, imageMarkup] of [
     assert.equal(remaining, 0);
   });
 }
+
+test("NYT Business skips article requests after a feed miss or restriction", async () => {
+  const url = "https://www.nytimes.com/2026/12/07/business/energy-environment/example.html";
+  for (const status of [200, 403, 429]) {
+    const requests = [];
+    const result = await imageSource({ sub: "worldnews", url }, {
+      ...politicsOptions, takePublisherRequest: () => true,
+      fetchImpl: async source => {
+        requests.push(source);
+        return { ...response("application/xml", "<rss><channel/></rss>"), ok: status === 200, status };
+      },
+      fetchArticleImageImpl: async source => { requests.push(source); return ""; },
+    });
+    assert.equal(result, "");
+    assert.deepEqual(requests, ["https://rss.nytimes.com/services/xml/rss/nyt/Business.xml"]);
+  }
+});
 
 test("The Intercept never substitutes related photos for an unusable first media tag", async () => {
   for (const first of [
