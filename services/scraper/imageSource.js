@@ -1037,6 +1037,8 @@ const AP_US_NEWS_FEED = "https://flipboard.com/@associatedpress/u.s.-news-lhl4up
 const AP_HEALTH_FEED = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
 const AP_TOP_STORIES_FEED = "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss";
 const AP_POLITICS_FEED = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
+const AP_BUSINESS_FEED = "https://flipboard.com/@associatedpress/business-and-finance-pbj3bpclz.rss";
+const AP_NEWS_FALLBACKS = [AP_TOP_STORIES_FEED, AP_HEALTH_FEED, AP_BUSINESS_FEED];
 const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
 const NYT_RSS_BASE = "https://rss.nytimes.com/services/xml/rss/nyt/";
 const LGBTQ_NATION_FEED = "https://www.lgbtqnation.com/feed/";
@@ -1540,8 +1542,8 @@ const imageSource = async (data, options = {}) => {
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
       if (feed.url === AP_US_NEWS_FEED) {
         if (!images) return "";
-        // News has one AP lookup left. Alternate feeds on successive hourly runs.
-        const url = new Date().getUTCHours() % 2 === 0 ? AP_TOP_STORIES_FEED : AP_HEALTH_FEED;
+        // News has one AP lookup left. Rotate feeds on successive hourly runs.
+        const url = AP_NEWS_FALLBACKS[new Date().getUTCHours() % AP_NEWS_FALLBACKS.length];
         const fallback = await load({ ...feed, url });
         return fallback?.get(article) || "";
       }
