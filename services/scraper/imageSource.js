@@ -1113,13 +1113,15 @@ const nbcNewYorkPhoto = value => {
   return image.href;
 };
 
-const kansasReflectorArticlePath = (value) => {
+const datedArticlePath = host => value => {
   const url = URL.parse(value);
-  if (!url || url.hostname !== "kansasreflector.com" ||
+  if (!url || url.hostname !== host ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
       !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
+
+const euromaidanPath = datedArticlePath("euromaidanpress.com");
 
 const pbsArticlePath = (value, section) => {
   const url = URL.parse(value);
@@ -1217,7 +1219,9 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   })),
   { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
-  { url: KANSAS_REFLECTOR_FEED, articlePath: kansasReflectorArticlePath, imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
+  { url: KANSAS_REFLECTOR_FEED, articlePath: datedArticlePath("kansasreflector.com"), imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
+  { url: "https://euromaidanpress.com/feed/", articlePath: euromaidanPath,
+    imageHost: "euromaidanpress.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
     imageHost: "i.cbc.ca", featuredImagePath: "/ais/", imageInDescription: true, timeoutMs: CBC_FEED_TIMEOUT_MS },
   { url: "https://rss.cbc.ca/lineup/world.xml", articlePath: value => cbcArticlePath(value, "world"),
@@ -1242,10 +1246,13 @@ const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
 
 const publisherFeaturedImage = (content, imageHost, path, imageInDescription) => {
   const html = content.match(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/)?.[1];
-  const leadingImage = imageInDescription ? /^\s*(<img\b[^>]*>)/i : /^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i;
+  const wordpress = imageHost === "euromaidanpress.com";
+  const leadingImage = wordpress ? /^\s*<p>\s*(<img\b[^>]*>)/i :
+    imageInDescription ? /^\s*(<img\b[^>]*>)/i : /^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i;
   const tag = html?.match(leadingImage)?.[1];
   if (!tag) return "";
-  const { src, srcset, width } = parseAttributes(tag);
+  const { src, srcset, width, class: classes } = parseAttributes(tag);
+  if (wordpress && !classes?.split(/\s+/).includes("wp-post-image")) return "";
   const candidates = [...(srcset || "").matchAll(/([^\s,]+)\s+(\d+)w\s*(?:,|$)/g)]
     .map(([, url, size]) => ({ url, width: Number(size) }));
   candidates.push({ url: src, width: Number(width) });
@@ -1285,7 +1292,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       const [start, end] = content.indices[1];
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
-      if (image) images.set(article, image);
+      if (image) images.set(article, articlePath === euromaidanPath && images.has(article) ? "" : image);
       continue;
     }
     if (articlePath === fastCompanyPath) {
@@ -1532,7 +1539,8 @@ const imageSource = async (data, options = {}) => {
         return image;
       }
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
-      if (feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath || feed.url === AP_TOP_STORIES_FEED) return "";
+      if (feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
+          feed.articlePath === euromaidanPath || feed.url === AP_TOP_STORIES_FEED) return "";
       // AP article paths omit the section. Check Health only after a valid US News miss.
       if (feed.url === AP_US_NEWS_FEED && images) continue;
       break;
