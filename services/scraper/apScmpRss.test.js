@@ -209,3 +209,69 @@ test("SCMP World uses the final RSS endpoint and keeps its transformed publisher
   assert.equal(await imageSource({ sub: "politics", url: scmpStory }, options), scmpImage);
   assert.deepEqual(requests, [scmpFeed]);
 });
+
+const apInternational = "https://flipboard.com/@associatedpress/international-news-miluvhmaz.rss";
+const headline = "Officials say 17 roads closed after winter storm in the capital";
+const syndicated = {
+  url: "https://www.thecanadianpressnews.ca/world/officials-say-17-roads-closed-after-winter-storm-in-the-capital/article_12345678-abcd-1234-9876-123456789abc.html",
+  title: headline, created_utc: Date.parse("2026-12-23T12:00:00Z") / 1000, sub: "worldnews",
+};
+const wireStory = apStory.replace("dengue-update", "snow-storm");
+const wireItem = item(wireStory, '<title>' + headline + '</title><pubDate>Wed, 23 Dec 2026 09:00:00 GMT</pubDate>' +
+  '<description>EXAMPLE (AP) — Local officials confirmed the closures.</description>' + media(apImage, 980));
+
+function wireRun(body = wireItem, budget = 1, status = 200) {
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => budget-- > 0,
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+    fetchImpl: async (url, request) => {
+      requests.push(url);
+      assert.equal(request.redirect, "manual");
+      return { ...xml(body, "http://search.yahoo.com/mrss/"), ok: status === 200, status };
+    },
+  };
+  return { requests, resolve: changes => imageSource({ ...syndicated, ...changes }, options) };
+}
+
+test("Canadian Press World matches an exact recent AP wire headline and caches the feed", async () => {
+  const run = wireRun();
+  assert.equal(await run.resolve(), apImage);
+  assert.equal(await run.resolve({ url: syndicated.url + "?source=share" }), apImage);
+  assert.equal(await run.resolve({ title: headline.replace("17", "10"), url: syndicated.url.replace("17", "10") }), "");
+  assert.deepEqual(run.requests, [apInternational]);
+});
+
+test("Canadian Press World skips nonmatching slugs, invalid dates and exhausted budgets", async () => {
+  const run = wireRun();
+  for (const changes of [
+    { title: headline.replace("17", "10") }, { url: syndicated.url.replace(".html", "/other") },
+    { created_utc: undefined }, { title: "Short title" }, { url: syndicated.url.replace("https:", "http:") },
+  ]) assert.equal(await run.resolve(changes), "");
+  assert.deepEqual(run.requests, []);
+  const denied = wireRun(wireItem, 0);
+  assert.equal(await denied.resolve(), "");
+  assert.deepEqual(denied.requests, []);
+});
+
+test("Canadian Press World rejects ambiguous, uncredited, stale and unsafe wire items without article requests", async () => {
+  for (const body of [
+    wireItem.replace("</title>", "</title><title>Other story</title>"),
+    wireItem + wireItem, wireItem.replace("(AP)", ""), wireItem.replace("23 Dec", "21 Dec"),
+    wireItem.replace("09:00", "13:00"), wireItem.replace(wireStory, "https://example.org/other"),
+    wireItem.replace(apImage, apImage.replace("apnews.com/", "other/")),
+    wireItem.replace("ic-cdn.flipboard.com", "ic-cdn.flipboard.com.example"),
+    wireItem.replace("</item>", media(apImage, 500) + "</item>"),
+  ]) {
+    const run = wireRun(body);
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [apInternational]);
+  }
+  for (const status of [301, 403, 429]) {
+    const run = wireRun(wireItem, 2, status);
+    assert.equal(await run.resolve(), "");
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [apInternational]);
+  }
+});
