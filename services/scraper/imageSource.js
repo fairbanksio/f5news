@@ -1479,8 +1479,11 @@ const peopleFeedPage = xml => {
   return { images, hasNext: images.size > 0 && next?.href === PEOPLE_FEED + "?page=2" };
 };
 
+const FOX_IMAGE = /^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
+const TRUTHOUT_IMAGE = /^https:\/\/truthout\.org\/app\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
+
 // Cache the publisher metadata, then compare each syndicated headline separately.
-const foxStory = (html, url) => {
+const syndicatedStory = (html, url, approvedImage) => {
   const head = html.split(/<\/head\s*>/i, 1)[0].replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   const canonical = [...head.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
     .filter(link => link.rel === "canonical");
@@ -1491,9 +1494,33 @@ const foxStory = (html, url) => {
     return matches.length === 1 ? matches[0].content : "";
   };
   const image = unique("og:image");
-  if (unique("og:url") !== url ||
-      !/^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i.test(image)) return null;
+  if (unique("og:url") !== url || !approvedImage.test(image)) return null;
   return { title: unique("og:title"), image };
+};
+
+const yesArticlePath = value => {
+  const url = URL.parse(value);
+  return url && ["www.yesmagazine.org", "yesmagazine.org"].includes(url.hostname) &&
+    isPublisherUrl(value, { httpsOnly: true }) &&
+    /^\/(?:[a-z-]+\/)?\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)
+    ? url.pathname.replace(/\/$/, "") : "";
+};
+
+const yesStories = xml => {
+  const stories = new Map();
+  for (const [, item] of xml.replace(/<!--[^]*?-->/g, "").matchAll(/<item\b[^>]*>([^]*?)<\/item\s*>/gi)) {
+    const path = yesArticlePath(decodeHtml(item.match(/<link>\s*([^<]+)\s*<\/link>/i)?.[1] || ""));
+    if (!path) continue;
+    const title = decodeHtml((item.match(/<title>([^]*?)<\/title>/i)?.[1] || "").replace(/<!\[CDATA\[([^]*?)\]\]>/g, "$1")).trim();
+    const content = item.match(/<content:encoded>\s*<!\[CDATA\[([^]*?)\]\]>\s*<\/content:encoded>/i)?.[1] || "";
+    const links = [...content.matchAll(/<p\b[^>]*>\s*<em>This story was co-published with<\/em>\s*(<a\b[^>]*>Truthout<\/a>)\.\s*<\/p>/gi)]
+      .map(([, tag]) => parseAttributes(tag).href);
+    const url = links.length === 1 ? links[0] : "";
+    const slug = path.split("/").at(-1);
+    const valid = title && url === `https://truthout.org/articles/${slug}/`;
+    stories.set(path, stories.has(path) ? null : { title, url: valid ? url : "" });
+  }
+  return stories;
 };
 
 const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
@@ -1592,7 +1619,7 @@ const imageSource = async (data, options = {}) => {
       options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
     const foxUrl = whmiFoxUrl(articleUrl);
     if (foxUrl) {
-      const story = await load({ url: foxUrl, html: true, parse: html => foxStory(html, foxUrl) });
+      const story = await load({ url: foxUrl, html: true, parse: html => syndicatedStory(html, foxUrl, FOX_IMAGE) });
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
@@ -1610,6 +1637,17 @@ const imageSource = async (data, options = {}) => {
       if (image || !first?.hasNext) return image || "";
       const second = await load({ url: PEOPLE_FEED + "?page=2", parse: peopleFeedPage });
       return second?.images.get(peoplePath) || "";
+    }
+    const yesPath = yesArticlePath(articleUrl);
+    if (yesPath) {
+      const stories = await load({ url: "https://www.yesmagazine.org/feed", parse: yesStories });
+      if (!stories) return "";
+      const entry = stories.get(yesPath);
+      if (entry?.url) {
+        const story = await load({ url: entry.url, html: true, parse: html => syndicatedStory(html, entry.url, TRUTHOUT_IMAGE) });
+        return story?.title && story.title === entry.title ? story.image : "";
+      }
+      if (stories.has(yesPath) && !entry) return "";
     }
     const path = sfgate.articlePath(articleUrl);
     if (path) return sfgate.findCover(path, load);
