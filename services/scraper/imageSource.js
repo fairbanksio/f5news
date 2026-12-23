@@ -1068,7 +1068,7 @@ const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const CBC_FEED_TIMEOUT_MS = 2000;
 const CBC_FULL_IMAGE = /^https:\/\/i\.cbc\.ca\/ais\/(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|1\.\d{7}),\d+\/full\/max\/0\/default\.jpg\?im=Crop%2C[^&#]+$/i;
-const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["upshot", "Upshot"]]);
+const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["movies", "Movies"], ["upshot", "Upshot"]]);
 const publisherFeedCaches = new WeakMap();
 
 const nytArticlePath = (value) => {
@@ -1158,6 +1158,13 @@ const datedArticlePath = host => value => {
 };
 
 const euromaidanPath = datedArticlePath("euromaidanpress.com");
+
+const nativeNewsPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "nativenewsonline.net" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/[a-z0-9-]+\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
 
 const pbsArticlePath = (value, section) => {
   const url = URL.parse(value);
@@ -1250,13 +1257,15 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: AP_TOP_STORIES_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "worldnews" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
-  ...["upshot", "us", "technology", "business", "world"].map(section => ({
-    url: `${NYT_RSS_BASE}${NYT_SECTION_FEEDS.get(section)}.xml`,
-    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: section === "business" || section === "world",
+  ...Array.from(NYT_SECTION_FEEDS, ([section, name]) => ({
+    url: `${NYT_RSS_BASE}${name}.xml`,
+    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: ["business", "world", "movies"].includes(section),
   })),
   { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: datedArticlePath("kansasreflector.com"), imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
+  { url: "https://nativenewsonline.net/feed/", articlePath: nativeNewsPath, feedOnly: true,
+    imageHost: "i0.wp.com", featuredImagePath: "/nativenewsonline.net/wp-content/uploads/" },
   { url: "https://euromaidanpress.com/feed/", articlePath: euromaidanPath,
     imageHost: "euromaidanpress.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
@@ -1289,13 +1298,18 @@ const publisherFeaturedImage = (content, imageHost, path, imageInDescription) =>
   const tag = html?.match(leadingImage)?.[1];
   if (!tag) return "";
   const { src, srcset, width, class: classes } = parseAttributes(tag);
-  if (wordpress && !classes?.split(/\s+/).includes("wp-post-image")) return "";
+  const nativeNews = imageHost === "i0.wp.com";
+  if ((wordpress || nativeNews) && !classes?.split(/\s+/).includes("wp-post-image")) return "";
+  const original = nativeNews && URL.parse(src);
+  if (nativeNews && (original?.hostname !== imageHost || !isPublisherUrl(src, { httpsOnly: true }) ||
+      !original.pathname.startsWith(path) || !/\.(?:jpe?g|webp|png)$/i.test(original.pathname))) return "";
   const candidates = [...(srcset || "").matchAll(/([^\s,]+)\s+(\d+)w\s*(?:,|$)/g)]
     .map(([, url, size]) => ({ url, width: Number(size) }));
   candidates.push({ url: src, width: Number(width) });
   candidates.sort((a, b) => b.width - a.width);
   for (const candidate of candidates) {
     const url = URL.parse(candidate.url);
+    if (nativeNews && url?.pathname !== original.pathname) continue;
     if (candidate.width >= 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
         isPublisherUrl(candidate.url, { httpsOnly: true })) return url.href;
   }
@@ -1322,6 +1336,11 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       continue;
     }
     if (featuredImagePath) {
+      if (articlePath === nativeNewsPath) {
+        const duplicate = images.has(article);
+        images.set(article, "");
+        if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
+      }
       const element = imageInDescription ? /<description\b[^>]*>(\s*)<\/description\s*>/di :
         /<content:encoded\b[^>]*>(\s*)<\/content:encoded\s*>/di;
       const content = element.exec(item);
