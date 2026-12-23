@@ -82,7 +82,7 @@ const GENERIC_COVERS = [
   { article: /^https:\/\/www\.ynetnews\.com\/article\/[a-z0-9-]+(?:[?#].*)?$/i,
     image: /^https:\/\/ynet-pic1\.yit\.co\.il\/picserver6\/wcm_upload\/\d{4}\/\d{2}\/\d{2}\/[\w-]+\/global_defalt\.png(?:[?#].*)?$/i },
   { article: /^https:\/\/beyer\.house\.gov\/news\/documentsingle\.aspx\?DocumentID=\d+(?:[&#].*)?$/i,
-    image: /^https:\/\/beyer\.house\.gov\/images\/facebook-meta\.jpg(?:[?#].*)?$/i },
+    image: /^https:\/\/beyer\.house\.gov\/images\/(?:facebook-meta\.jpg|seal\.png)(?:[?#].*)?$/i },
 ];
 
 const isGenericCover = (thumbnail, url) => GENERIC_COVERS.some(({ article, image }) =>
@@ -463,7 +463,7 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
   // Keep an unmeasured primary image ahead of known thumbnail-sized alternatives.
   if (widest && (first.width !== null || widest.width > 320)) return widest.url;
   if (first) return first.url;
-  if (publisherOnly && candidates.some(({ url }) => isGenericCover(url))) return "";
+  if (publisherOnly && candidates.some(({ url }) => isGenericCover(toAbsoluteImageUrl(url, pageUrl)))) return "";
   return contentImageLinks(boundedHtml, pageUrl).find(allowedUrl) || "";
 };
 
