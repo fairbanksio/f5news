@@ -1120,3 +1120,21 @@ test("House metadata cannot substitute a seal for the default social image", () 
     '<main><a href="/images/other.jpg"><img src="/images/other.jpg" width="600" height="400"></a></main>';
   assert.equal(extractMetaImage(relative, url, { publisherOnly: true }), "");
 });
+
+test("Canadian Press World shares AP's hourly lookup and image limits", async () => {
+  const urls = ["https://apnews.com/article/one", "https://www.thecanadianpressnews.ca/world/example/article.html",
+    "https://apnews.com/article/three"];
+  const posts = urls.map((url, i) => record({ sub: "worldnews", url, _id: String(i), title: "Story " + i }));
+  const measured = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) =>
+      takePublisherRequest() ? "https://ic-cdn.flipboard.com/apnews.com/" + post._id : "",
+    fetchImageWidthImpl: async url => { measured.push(url); return 980; },
+  });
+  await handler({ subreddit: "worldnews", scheduled: true });
+  assert.equal(measured.length, 2);
+  assert.equal(posts[1].thumbnailMeasuredWidth, 980);
+  assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+});

@@ -18,7 +18,7 @@ const {
   NBC_NY_TILE,
   GENERIC_COVERS,
   isGenericCover,
-  whmiFoxUrl,
+  publisherBudgetUrl,
   nbcNewYorkPath,
   nbcNewYorkPhoto,
   fetchImageWidth,
@@ -414,7 +414,7 @@ const backfillMissingPostImages = async (
     const tileArticlePath = generic && NBC_NY_TILE.test(post.thumbnail) && nbcNewYorkPath(articleUrl);
     if (qualityCheck && ((!generic && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
-    const publisher = publisherRequestBudget?.usageFor(whmiFoxUrl(articleUrl) || articleUrl);
+    const publisher = publisherRequestBudget?.usageFor(publisherBudgetUrl(articleUrl));
     if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
     let deferred = false;
     const takePublisherRequest = publisherRequestBudget && (() => {
