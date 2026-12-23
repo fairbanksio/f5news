@@ -129,7 +129,7 @@ const matchesTitle = (title, cardTitle, feed) => {
   return a.slice(a.indexOf(" ") + 1) === b;
 };
 
-const wireTitle = value => typeof value === "string" ? value.replaceAll("’", "'").trim() : "";
+const wireTitle = value => typeof value === "string" ? value.normalize("NFC").replaceAll("’", "'").trim() : "";
 
 const isWireImage = image => typeof image === "string" &&
   /^https:\/\/storage\.googleapis\.com\/media\.mwcradio\.com\/mimesis\/\d{4}-\d{2}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{6}Z_\d+_LYNX[A-Z0-9]+_RTROPTP_\d+_[A-Z0-9_-]+\.JPG$/.test(image);
@@ -137,19 +137,27 @@ const isWireImage = image => typeof image === "string" &&
 const compactSlug = words => words.filter(word =>
   !["a", "an", "as", "at", "for", "in", "of", "the", "to"].includes(word)).join("-");
 
-const wireWords = text => text.toLowerCase().replaceAll("'", "").split(/[^a-z0-9]+/).filter(Boolean);
+// Fold accents for ASCII permalinks only. Keep the original characters for headline comparisons.
+const wireWords = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
+  .replaceAll("'", "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const WZUU_REUTERS_AUTHOR = 1794118;
 const updatedReutersCover = async (slug, date, title, words, load) => {
   const original = slug.split("-");
-  const longTitle = title.length > 180;
+  const summary = title.length > 180 || /[^ -~]/.test(title);
   const shared = [...new Set(original.filter(word => word.length >= 5 && words.includes(word)))];
-  if (original.length < 6 || (!longTitle && original[0] !== words[0]) || shared.length < 2 ||
+  if (original.length < 6 || (!summary && original[0] !== words[0]) || shared.length < 2 ||
       words.filter(word => word.length >= 4 && !original.includes(word)).length < 2) return "";
 
-  // Long submissions can be summaries. Search with shared terms, then verify the full wire headline against the slug.
-  const query = longTitle ? shared.slice(0, 2).join(" ") : title;
+  // A summary may differ from the wire headline. Limit broad searches to the partner's local dates.
+  let query = encodeURIComponent(title);
+  if (summary) {
+    const published = Date.parse(date);
+    if (!Number.isFinite(published)) return "";
+    const midnight = offset => new Date(published + offset * 86400000).toISOString().slice(0, 19);
+    query = encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
+  }
   const posts = await load({
-    url: "https://wzuu.com/wp-json/wp/v2/posts?search=" + encodeURIComponent(query) + "&per_page=2",
+    url: "https://wzuu.com/wp-json/wp/v2/posts?search=" + query + "&per_page=2",
     json: true, parse: JSON.parse,
   });
   if (!Array.isArray(posts)) return "";
@@ -160,7 +168,7 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
         (post.slug !== slug && compactSlug(post.slug.split("-")) !== slug)) return false;
     const headline = wireTitle(post.title?.rendered);
-    if (longTitle ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
+    if (summary ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;
     const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -174,7 +182,7 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
 const syndicatedReutersCover = async (path, title, load) => {
   const [, slug, date] = path.split("/").pop().match(/^([a-z0-9-]+)-(\d{4}-\d{2}-\d{2})$/) || [];
   const text = wireTitle(title);
-  if (!slug || slug.length < 40 || text.length > 300 || !/^[ -~]+$/.test(text)) return "";
+  if (!slug || slug.length < 40 || text.length > 300 || !/^[ -~\p{L}\p{M}\p{P}\p{Zs}]+$/u.test(text)) return "";
   const words = wireWords(text);
   if (words.length < 6) return "";
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
