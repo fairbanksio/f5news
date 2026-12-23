@@ -75,6 +75,24 @@ const SMALL_THUMBNAIL_PATTERN = "^https?://(?![^#]*[?&]width=[^#]*[?&]width=)(?:
 
 const NBC_NY_TILE = /^https:\/\/media\.nbcnewyork\.com\/\d{4}\/\d{2}\/Tile-NBC-New-York\.png(?:[?#].*)?$/i;
 
+const WHMI_FOX_ARTICLE = /^https:\/\/(?:www\.)?whmi\.com\/news\/fox\/([a-z0-9]+(?:-[a-z0-9]+)+)\/?(?:[?#].*)?$/;
+const GENERIC_COVERS = [
+  { article: /^https:\/\/(?:www\.)?nbcnewyork\.com\/(?:[a-z0-9-]+\/)+\d+\/?(?:[?#].*)?$/i, image: NBC_NY_TILE },
+  { article: WHMI_FOX_ARTICLE, image: /^https:\/\/(?:www\.)?whmi\.com\/img\/whmilogo-og\.png(?:[?#].*)?$/i },
+  { article: /^https:\/\/www\.ynetnews\.com\/article\/[a-z0-9-]+(?:[?#].*)?$/i,
+    image: /^https:\/\/ynet-pic1\.yit\.co\.il\/picserver6\/wcm_upload\/\d{4}\/\d{2}\/\d{2}\/[\w-]+\/global_defalt\.png(?:[?#].*)?$/i },
+  { article: /^https:\/\/beyer\.house\.gov\/news\/documentsingle\.aspx\?DocumentID=\d+(?:[&#].*)?$/i,
+    image: /^https:\/\/beyer\.house\.gov\/images\/facebook-meta\.jpg(?:[?#].*)?$/i },
+];
+
+const isGenericCover = (thumbnail, url) => GENERIC_COVERS.some(({ article, image }) =>
+  image.test(thumbnail) && (url === undefined || article.test(url)));
+
+const whmiFoxUrl = value => {
+  const slug = WHMI_FOX_ARTICLE.exec(value)?.[1];
+  return slug ? "https://www.foxnews.com/us/" + slug : "";
+};
+
 const isSmallRedditThumbnail = (url) => {
   if (!hasUsableThumbnail(url)) return false;
   try {
@@ -430,7 +448,7 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
       return lead;
     }
   }
-  const allowedUrl = (url) => url && (!publisherOnly || isPublisherUrl(url));
+  const allowedUrl = (url) => url && (!publisherOnly || (isPublisherUrl(url) && !isGenericCover(url)));
   const candidates = [...ogImages, ...twitterImages, ...links, ...articleSchemaImages(boundedHtml)];
   let first;
   let widest;
@@ -444,7 +462,9 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
   }
   // Keep an unmeasured primary image ahead of known thumbnail-sized alternatives.
   if (widest && (first.width !== null || widest.width > 320)) return widest.url;
-  return first?.url || contentImageLinks(boundedHtml, pageUrl).find(allowedUrl) || "";
+  if (first) return first.url;
+  if (publisherOnly && candidates.some(({ url }) => isGenericCover(url))) return "";
+  return contentImageLinks(boundedHtml, pageUrl).find(allowedUrl) || "";
 };
 
 const mapWithConcurrency = async (items, concurrency, mapper) => {
@@ -1440,6 +1460,23 @@ const peopleFeedPage = xml => {
   return { images, hasNext: images.size > 0 && next?.href === PEOPLE_FEED + "?page=2" };
 };
 
+// Cache the publisher metadata, then compare each syndicated headline separately.
+const foxStory = (html, url) => {
+  const head = html.split(/<\/head\s*>/i, 1)[0].replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const canonical = [...head.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
+    .filter(link => link.rel === "canonical");
+  if (canonical.length !== 1 || canonical[0].href !== url) return null;
+  const tags = [...head.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag));
+  const unique = property => {
+    const matches = tags.filter(tag => tag.property === property);
+    return matches.length === 1 ? matches[0].content : "";
+  };
+  const image = unique("og:image");
+  if (unique("og:url") !== url ||
+      !/^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i.test(image)) return null;
+  return { title: unique("og:title"), image };
+};
+
 const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) => {
   const { url } = feed;
   const controller = new AbortController();
@@ -1534,6 +1571,11 @@ const imageSource = async (data, options = {}) => {
   if (options.publisherOnly && options.takePublisherRequest) {
     const load = feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
       options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
+    const foxUrl = whmiFoxUrl(articleUrl);
+    if (foxUrl) {
+      const story = await load({ url: foxUrl, html: true, parse: html => foxStory(html, foxUrl) });
+      return story?.title && story.title === data.title ? story.image : "";
+    }
     const parsedArticle = URL.parse(articleUrl);
     if (["www.texastribune.org", "texastribune.org"].includes(parsedArticle?.hostname)) {
       if (!isPublisherUrl(articleUrl, { httpsOnly: true }) ||
@@ -1613,6 +1655,9 @@ module.exports = {
   isPublisherUrl,
   SMALL_THUMBNAIL_PATTERN,
   NBC_NY_TILE,
+  GENERIC_COVERS,
+  isGenericCover,
+  whmiFoxUrl,
   nbcNewYorkPath,
   nbcNewYorkPhoto,
   fetchImageWidth,

@@ -16,6 +16,9 @@ const {
   isPublisherUrl,
   SMALL_THUMBNAIL_PATTERN,
   NBC_NY_TILE,
+  GENERIC_COVERS,
+  isGenericCover,
+  whmiFoxUrl,
   nbcNewYorkPath,
   nbcNewYorkPhoto,
   fetchImageWidth,
@@ -194,10 +197,10 @@ const findMissingThumbnailPosts = async (
     url: { $exists: true, $ne: "" },
     $or: [
       ...missingThumbnailFilter().$or,
-      ...(publisherOnly && useWaitOrder ? [{
-        thumbnail: { $regex: NBC_NY_TILE.source, $options: "i" },
-        url: { $regex: "^https://(?:www\\.)?nbcnewyork\\.com/", $options: "i" },
-      }] : []),
+      ...(publisherOnly && useWaitOrder ? GENERIC_COVERS.map(({ article, image }) => ({
+        thumbnail: { $regex: image.source, $options: "i" },
+        url: { $regex: article.source, $options: article.flags },
+      })) : []),
       { $and: [
         { thumbnail: { $regex: SMALL_THUMBNAIL_PATTERN, $options: "i" } },
         { is_gallery: { $ne: true } },
@@ -252,7 +255,7 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
     if (thumbnailCandidate || data.thumbnailCandidate) fields.thumbnailCandidate = thumbnailCandidate || null;
   }
   if (thumbnail) {
-    if (NBC_NY_TILE.test(thumbnail) && hasUsableThumbnail(expectedThumbnail)) return null;
+    if (isGenericCover(thumbnail) && hasUsableThumbnail(expectedThumbnail)) return null;
     const candidateWidth = imageUrlWidth(thumbnail);
     const storedWidth = imageUrlWidth(expectedThumbnail);
     if (hasExpectedThumbnail && candidateWidth && storedWidth && candidateWidth < storedWidth) return null;
@@ -406,10 +409,12 @@ const backfillMissingPostImages = async (
     if (!shouldTrackImageResolution(post) || job?.imageAttemptedKeys?.has(imageWorkKey(post))) return;
     if (publisherOnly && (!isExternalLinkPost(post) || !isPublisherUrl(getPostUrl(post)))) return;
     const qualityCheck = hasUsableThumbnail(post.thumbnail);
-    const tileArticlePath = publisherRequestBudget && NBC_NY_TILE.test(post.thumbnail) && nbcNewYorkPath(getPostUrl(post));
-    if (qualityCheck && ((!tileArticlePath && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
+    const articleUrl = getPostUrl(post);
+    const generic = publisherRequestBudget && isGenericCover(post.thumbnail, articleUrl);
+    const tileArticlePath = generic && NBC_NY_TILE.test(post.thumbnail) && nbcNewYorkPath(articleUrl);
+    if (qualityCheck && ((!generic && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
-    const publisher = publisherRequestBudget?.usageFor(getPostUrl(post));
+    const publisher = publisherRequestBudget?.usageFor(whmiFoxUrl(articleUrl) || articleUrl);
     if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
     let deferred = false;
     const takePublisherRequest = publisherRequestBudget && (() => {
@@ -439,7 +444,7 @@ const backfillMissingPostImages = async (
     if (qualityCheck || publisherOnly) {
       let measuredWidth = null;
       let thumbnailCandidate;
-      if (thumbnail && thumbnail !== post.thumbnail && !NBC_NY_TILE.test(thumbnail) && (!publisherOnly || isPublisherUrl(thumbnail))) {
+      if (thumbnail && thumbnail !== post.thumbnail && !isGenericCover(thumbnail) && (!publisherOnly || isPublisherUrl(thumbnail))) {
         const priorWidth = post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail) ?? 320;
         if (publisherRequestBudget) {
           publisher.imageChecks += 1;
@@ -463,8 +468,8 @@ const backfillMissingPostImages = async (
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : { onImageFailure }) }
           : undefined);
         const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
-        // A story photo can replace the station tile even when the tile is wider.
-        if (imageWidth !== null && imageWidth > (tileArticlePath ? 320 : priorWidth)) measuredWidth = imageWidth;
+        // A placeholder can be wider than the actual story photo.
+        if (imageWidth !== null && imageWidth > (generic ? 320 : priorWidth)) measuredWidth = imageWidth;
         if (publisherOnly && !measuredWidth) {
           logStructured(logger, {
             eventType: thumbnailCandidate ? "POST_IMAGE_BACKFILL_BROWSER_CHECK" : "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED",
