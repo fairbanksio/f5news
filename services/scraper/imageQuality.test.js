@@ -1087,6 +1087,7 @@ test("known defaults stay eligible only on matching articles and never count as 
   for (const [url, thumbnail] of [
     ["https://www.ynetnews.com/article/example", "https://ynet-pic1.yit.co.il/picserver6/wcm_upload/2025/08/28/example/global_defalt.png"],
     ["https://beyer.house.gov/news/documentsingle.aspx?DocumentID=1234", "https://beyer.house.gov/images/facebook-meta.jpg"],
+    ["https://beyer.house.gov/news/documentsingle.aspx?DocumentID=1234", "https://beyer.house.gov/images/seal.png"],
   ]) {
     const stored = record({ url, thumbnail, thumbnailMeasuredWidth: 1200 });
     const other = record({ _id: "other", url: url.replace(".com/", ".com.example/").replace(".gov/", ".gov.example/"), thumbnail });
@@ -1108,4 +1109,14 @@ test("known defaults stay eligible only on matching articles and never count as 
     const photo = "https://cdn.example/news/photo.jpg";
     assert.equal(extractMetaImage(meta + '<meta name="twitter:image" content="' + photo + '">', url, { publisherOnly: true }), photo);
   }
+});
+
+test("House metadata cannot substitute a seal for the default social image", () => {
+  const url = "https://beyer.house.gov/news/documentsingle.aspx?DocumentID=1234";
+  const defaults = '<meta property="og:image" content="/images/facebook-meta.jpg">' +
+    '<meta name="twitter:image" content="https://beyer.house.gov/images/seal.png">';
+  assert.equal(extractMetaImage(defaults, url, { publisherOnly: true }), "");
+  const relative = '<meta property="og:image" content="/images/seal.png">' +
+    '<main><a href="/images/other.jpg"><img src="/images/other.jpg" width="600" height="400"></a></main>';
+  assert.equal(extractMetaImage(relative, url, { publisherOnly: true }), "");
 });
