@@ -33,6 +33,9 @@ for (const [name, url, feed, image, imageMarkup] of [
   ["NYT Technology", "https://www.nytimes.com/2026/12/07/technology/example.html",
     "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", "https://static01.nyt.com/images/technology.jpg",
     '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/technology.jpg" width="1800" />'],
+  ["NYT World", "https://www.nytimes.com/2026/12/07/world/europe/example.html",
+    "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "https://static01.nyt.com/images/world.jpg",
+    '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/world.jpg" width="1800" />'],
   ["NYT Business", "https://www.nytimes.com/2026/12/07/business/energy-environment/example.html",
     "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml", "https://static01.nyt.com/images/energy.jpg",
     '<media:content height="1799" medium="image" url="https://static01.nyt.com/images/energy.jpg" width="1800" />'],
@@ -74,22 +77,24 @@ for (const [name, url, feed, image, imageMarkup] of [
   });
 }
 
-test("NYT Business skips article requests after a feed miss or restriction", async () => {
-  const url = "https://www.nytimes.com/2026/12/07/business/energy-environment/example.html";
-  for (const status of [200, 403, 429]) {
-    const requests = [];
-    const result = await imageSource({ sub: "worldnews", url }, {
-      ...politicsOptions, takePublisherRequest: () => true,
-      fetchImpl: async source => {
-        requests.push(source);
-        return { ...response("application/xml", "<rss><channel/></rss>"), ok: status === 200, status };
-      },
-      fetchArticleImageImpl: async source => { requests.push(source); return ""; },
-    });
-    assert.equal(result, "");
-    assert.deepEqual(requests, ["https://rss.nytimes.com/services/xml/rss/nyt/Business.xml"]);
-  }
-});
+for (const [section, feed] of [["business/energy-environment", "Business"], ["world/europe", "World"]]) {
+  test("NYT " + feed + " skips article requests after a feed miss or restriction", async () => {
+    const url = "https://www.nytimes.com/2026/12/07/" + section + "/example.html";
+    for (const status of [200, 403, 429]) {
+      const requests = [];
+      const result = await imageSource({ sub: "worldnews", url }, {
+        ...politicsOptions, takePublisherRequest: () => true,
+        fetchImpl: async source => {
+          requests.push(source);
+          return { ...response("application/xml", "<rss><channel/></rss>"), ok: status === 200, status };
+        },
+        fetchArticleImageImpl: async source => { requests.push(source); return ""; },
+      });
+      assert.equal(result, "");
+      assert.deepEqual(requests, ["https://rss.nytimes.com/services/xml/rss/nyt/" + feed + ".xml"]);
+    }
+  });
+}
 
 test("The Intercept never substitutes related photos for an unusable first media tag", async () => {
   for (const first of [

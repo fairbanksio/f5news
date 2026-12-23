@@ -9,6 +9,8 @@ for (const { name, article, handle, shortHost, did, sub } of [
     handle: "usatoday.com", shortHost: "bit.ly", did: "did:plc:2h5oj7dfciesiknuazc3s3mo", sub: "politics" },
   { name: "Financial Times", article: "https://www.ft.com/content/12345678-abcd-1234-abcd-123456789abc",
     handle: "financialtimes.com", shortHost: "ft.trib.al", did: "did:plc:5u54z2qgkq43dh2nzwzdbbhb", sub: "politics" },
+  { name: "Bloomberg", article: "https://www.bloomberg.com/news/articles/2026-12-22/example-officials-review-council-funding",
+    handle: "bloomberg.com", shortHost: "bloom.bg", did: "did:plc:uewxgchsjy4kmtu7dcxa77us", sub: "politics" },
   { name: "Reuters", article: "https://www.reuters.com/legal/government/example-officials-review-council-funding-2026-12-18/",
     handle: "reuters.com", shortHost: "reut.rs", did: "did:plc:jbvnehrrdqoulco4rf5gxg5r", sub: "news" },
 ]) {
@@ -32,6 +34,14 @@ for (const { name, article, handle, shortHost, did, sub } of [
       uri: short, title, description: "Example summary.", thumb,
     } },
   } });
+
+  const withTitle = headline => {
+    const entry = card();
+    entry.post.record.text = `${headline} ${short}`;
+    entry.post.record.embed.external.title = headline;
+    entry.post.embed.external.title = headline;
+    return entry;
+  };
 
   function setup({ feed = [card()], budget = 2, status = 302, location = article + "?tracking=fixture", feedStatus = 200 } = {}) {
     const requests = [];
@@ -62,13 +72,6 @@ for (const { name, article, handle, shortHost, did, sub } of [
 
   if (name === "Financial Times") {
     const fiveWords = "Example councillors reconsider regional funding";
-    const withTitle = headline => {
-      const entry = card();
-      entry.post.record.text = `${headline} ${short}`;
-      entry.post.record.embed.external.title = headline;
-      entry.post.embed.external.title = headline;
-      return entry;
-    };
 
     test("Financial Times accepts a normalized five-word title only with an exact redirect", async () => {
       for (const [location, result] of [
@@ -95,6 +98,48 @@ for (const { name, article, handle, shortHost, did, sub } of [
         assert.deepEqual(run.requests, [expected[0]]);
         assert.equal(run.articles, 0);
       }
+    });
+  }
+
+  if (name === "Bloomberg") {
+    const headline = "Example officials review council funding after the public vote";
+    const revised = "Example officials review council emergency budget after the public vote";
+
+    test("Bloomberg requires an exact redirect even after a short headline revision", async () => {
+      for (const [location, result] of [[article + "?source=fixture", thumb], [article + "-other", ""]]) {
+        const run = setup({ feed: [withTitle(revised)], location });
+        assert.equal(await run.resolve(article, headline), result);
+        assert.deepEqual(run.requests, expected);
+        assert.equal(run.articles, 0);
+      }
+    });
+
+    test("Bloomberg skips ambiguous, broad and weak headline matches before checking links", async () => {
+      for (const feed of [
+        [withTitle(headline), withTitle(revised)],
+        [withTitle(headline.replace("funding", "emergency regional spending"))],
+        [withTitle(headline.replace("council funding", "regional spending"))],
+        [withTitle(headline.replace("public", "closed"))],
+        [withTitle(headline.replace("review", "discuss"))],
+        [withTitle(headline.replace("funding", ""))],
+      ]) {
+        const run = setup({ feed });
+        assert.equal(await run.resolve(article, headline), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
+
+    test("Bloomberg rejects a thumbnail reused for a different official story before checking links", async () => {
+      const other = withTitle("Example lawmakers approve a separate regional transport proposal");
+      other.post.uri = `at://${did}/app.bsky.feed.post/other`;
+      other.post.record.text = "A separate transport proposal.";
+      other.post.record.embed.external.uri = `https://${shortHost}/Fixture2`;
+      other.post.embed.external.uri = `https://${shortHost}/Fixture2`;
+      const run = setup({ feed: [card(), other] });
+      assert.equal(await run.resolve(), "");
+      assert.deepEqual(run.requests, [expected[0]]);
+      assert.equal(run.articles, 0);
     });
   }
 
