@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createFetchPosts, backfillMissingPostImages } = require("./index");
-const { imageSource } = require("./imageSource");
+const { extractMetaImage, imageSource } = require("./imageSource");
 
 const logger = { log() {}, warn() {}, error() {} };
 const small = "https://external-preview.redd.it/story.jpg?width=140&s=original";
@@ -981,5 +981,131 @@ test("scheduled News keeps the NBC tile when a cached photo fails its fresh widt
     assert.deepEqual(result.feeds, []);
     assert.deepEqual(result.probes, [nbcCachePhoto]);
     assert.equal(result.stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  }
+});
+
+const whmiSlug = "example-officials-review-council-funding";
+const whmiUrl = `https://www.whmi.com/news/fox/${whmiSlug}`;
+const whmiFoxUrl = `https://www.foxnews.com/us/${whmiSlug}`;
+const whmiLogo = "https://whmi.com/img/whmilogo-og.png";
+const whmiPhoto = "https://static.foxnews.com/foxnews.com/content/uploads/2026/12/test-example.jpg";
+const whmiTitle = "Example officials review council funding";
+const whmiHtml = `<meta property="og:title" content="${whmiTitle}">
+  <meta property="og:url" content="${whmiFoxUrl}">
+  <link rel="canonical" href="${whmiFoxUrl}">
+  <meta property="og:image" content="${whmiPhoto}">`;
+
+function scheduledWhmi({ width = 1280, html = whmiHtml } = {}) {
+  const stored = record({ sub: "news", domain: "whmi.com", title: whmiTitle,
+    url: whmiUrl, thumbnail: whmiLogo, thumbnailMeasuredWidth: 1536 });
+  const unrelated = record({ sub: "news", _id: "unrelated-whmi", domain: "whmi.com",
+    url: "https://www.whmi.com/news/fox/another-story",
+    thumbnail: "https://whmi.com/img/another-story.jpg", thumbnailMeasuredWidth: 1536 });
+  const requests = [];
+  const probes = [];
+  const fetchImpl = async (url, options) => {
+    requests.push(url);
+    assert.equal(url, whmiFoxUrl);
+    assert.equal(options.redirect, "manual");
+    return { ok: true, status: 200, headers: new Headers({ "content-type": "text/html" }),
+      text: async () => html };
+  };
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: { ...stored, thumbnail: whmiLogo } }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored, unrelated]), now: () => now, logger,
+    imageSourceImpl: (post, options) => imageSource(post, { ...options, fetchImpl,
+      resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    fetchImageWidthImpl: async (image, options) => {
+      assert.equal(options.publisherOnly, true);
+      probes.push(image);
+      return width;
+    },
+  });
+  return { stored, unrelated, requests, probes, run: () => handler({ subreddit: "news", scheduled: true }) };
+}
+
+test("scheduled News replaces a wide WHMI logo only with a measured story photo and preserves it", async () => {
+  for (const width of [1280, 321, 320, 140, null]) {
+    const run = scheduledWhmi({ width });
+    await run.run();
+    assert.equal(run.stored.thumbnail, width > 320 ? whmiPhoto : whmiLogo);
+    assert.equal(run.stored.thumbnailMeasuredWidth, width > 320 ? width : 1536);
+    assert.equal(run.stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+    assert.equal(run.unrelated.thumbnail, "https://whmi.com/img/another-story.jpg");
+    assert.equal(run.unrelated.thumbnailQualityCheckedAt, undefined);
+    assert.deepEqual(run.requests, [whmiFoxUrl]);
+    assert.deepEqual(run.probes, [whmiPhoto]);
+    await run.run();
+    assert.equal(run.stored.thumbnail, width > 320 ? whmiPhoto : whmiLogo);
+    assert.deepEqual(run.requests, [whmiFoxUrl]);
+    assert.deepEqual(run.probes, [whmiPhoto]);
+  }
+});
+
+test("scheduled WHMI repair requires matching Fox title and both exact canonical declarations", async () => {
+  for (const html of [
+    whmiHtml.replace(`content="${whmiTitle}"`, 'content="A different story headline"'),
+    whmiHtml.replace(`content="${whmiFoxUrl}"`, `content="${whmiFoxUrl}-other"`),
+    whmiHtml.replace(`href="${whmiFoxUrl}"`, `href="${whmiFoxUrl}-other"`),
+    whmiHtml.replace(`<meta property="og:title" content="${whmiTitle}">`, ""),
+    whmiHtml.replace(`<meta property="og:url" content="${whmiFoxUrl}">`, ""),
+    whmiHtml.replace(`<link rel="canonical" href="${whmiFoxUrl}">`, ""),
+    whmiHtml.replace(whmiPhoto, whmiPhoto.replace("foxnews.com/", "foxnews.com.example/")),
+    whmiHtml.replace(whmiPhoto, whmiLogo),
+    whmiHtml + whmiHtml,
+    whmiHtml.replace(`<meta property="og:image" content="${whmiPhoto}">`, ""),
+  ]) {
+    const run = scheduledWhmi({ html });
+    await run.run();
+    assert.equal(run.stored.thumbnail, whmiLogo);
+    assert.equal(run.stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+    assert.deepEqual(run.requests, [whmiFoxUrl]);
+    assert.deepEqual(run.probes, []);
+    await run.run();
+    assert.deepEqual(run.requests, [whmiFoxUrl]);
+    assert.deepEqual(run.probes, []);
+  }
+});
+
+test("WHMI syndication shares the Fox lookup and image limits with direct Fox articles", async () => {
+  const posts = [whmiUrl, whmiFoxUrl, whmiUrl + "-third"].map((url, i) =>
+    record({ sub: "news", _id: String(i), title: "Story " + i, url, thumbnail: i === 1 ? small : whmiLogo }));
+  const measured = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) =>
+      takePublisherRequest() ? "https://static.foxnews.com/" + post._id : "",
+    fetchImageWidthImpl: async url => { measured.push(new URL(url).pathname); return 1280; },
+  });
+  await handler({ subreddit: "news", scheduled: true });
+  assert.deepEqual(measured, ["/0", "/1"]);
+  assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+});
+
+test("known defaults stay eligible only on matching articles and never count as upgrades", async () => {
+  for (const [url, thumbnail] of [
+    ["https://www.ynetnews.com/article/example", "https://ynet-pic1.yit.co.il/picserver6/wcm_upload/2025/08/28/example/global_defalt.png"],
+    ["https://beyer.house.gov/news/documentsingle.aspx?DocumentID=1234", "https://beyer.house.gov/images/facebook-meta.jpg"],
+  ]) {
+    const stored = record({ url, thumbnail, thumbnailMeasuredWidth: 1200 });
+    const other = record({ _id: "other", url: url.replace(".com/", ".com.example/").replace(".gov/", ".gov.example/"), thumbnail });
+    const calls = [];
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: stored }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored, other]), now: () => now, logger,
+      imageSourceImpl: async post => { calls.push(post.url); return thumbnail + "?v=2"; },
+      fetchImageWidthImpl: async image => { calls.push(image); return 1800; },
+    });
+    await handler({ subreddit: "politics", scheduled: true });
+    await handler({ subreddit: "politics", scheduled: true });
+    assert.deepEqual(calls, [url]);
+    assert.equal(stored.thumbnail, thumbnail);
+    assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+    assert.equal(other.thumbnailQualityCheckedAt, undefined);
+    const meta = '<meta property="og:image" content="' + thumbnail + '">';
+    assert.equal(extractMetaImage(meta, url, { publisherOnly: true }), "");
+    const photo = "https://cdn.example/news/photo.jpg";
+    assert.equal(extractMetaImage(meta + '<meta name="twitter:image" content="' + photo + '">', url, { publisherOnly: true }), photo);
   }
 });
