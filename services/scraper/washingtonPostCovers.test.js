@@ -127,3 +127,53 @@ test("Washington Post never matches a canonical-link host spoof to the target st
     assert.equal(run.articles, 0);
   }
 });
+
+const uuid = "12345678-abcd-1234-89ab-123456789abc";
+const uuidArticle = article + uuid + "_story.html";
+const uuidCard = (original = uuidArticle, rendered = original) => {
+  const entry = card();
+  entry.post.record.embed.external.uri = original;
+  entry.post.embed.external.uri = rendered;
+  return entry;
+};
+
+test("Washington Post matches an exact dated UUID story path while ignoring tracking queries", async () => {
+  const run = setup({ feed: [uuidCard(uuidArticle + "?source=record", uuidArticle + "?ref=rendered")] });
+  assert.equal(await run.resolve(uuidArticle + "?tracking=post"), thumb);
+  assert.equal(await run.resolve(uuidArticle), thumb);
+  assert.equal(await run.resolve(uuidArticle.replace(uuid, "22345678-abcd-1234-89ab-123456789abc")), "");
+  assert.equal(await run.resolve(article), "");
+  assert.deepEqual(run.requests, [social]);
+  assert.equal(run.articles, 0);
+  const bare = setup();
+  assert.equal(await bare.resolve(uuidArticle), "");
+  assert.equal(bare.articles, 0);
+});
+
+test("Washington Post rejects malformed UUID story suffixes", async () => {
+  for (const suffix of [
+    uuid.replace("12345678", "1234567g") + "_story.html",
+    uuid.replace("12345678", "1234567") + "_story.html",
+    uuid.replaceAll("-", "") + "_story.html",
+    uuid + "_story.htm", uuid + "_story.html/other",
+  ]) {
+    const malformed = article + suffix;
+    const run = setup({ feed: [uuidCard(malformed)] });
+    assert.equal(await run.resolve(uuidArticle), "");
+    assert.equal(await run.resolve(malformed), "");
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Washington Post requires original and rendered UUID story paths to agree", async () => {
+  const another = uuidArticle.replace(uuid, "22345678-abcd-1234-89ab-123456789abc");
+  for (const [original, rendered] of [
+    [uuidArticle, another], [another, uuidArticle],
+    [uuidArticle, article], [article, uuidArticle],
+  ]) {
+    const run = setup({ feed: [uuidCard(original, rendered)] });
+    assert.equal(await run.resolve(uuidArticle), "");
+    assert.deepEqual(run.requests, [social]);
+    assert.equal(run.articles, 0);
+  }
+});

@@ -1,8 +1,12 @@
 const washingtonPostPath = value => {
   const url = URL.parse(value);
   if (!url || !["https://www.washingtonpost.com", "https://washingtonpost.com"].includes(url.origin) ||
-      url.username || url.password || !/^\/(?:[a-z0-9-]+\/)+\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
-  return url.pathname.replace(/\/$/, "");
+      url.username || url.password) return "";
+  // The UUID is part of the article identity. Never collapse it into the slug.
+  const path = url.pathname.replace(/\/$/, "");
+  const dated = /^\/(?:[a-z0-9-]+\/)+\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+(\/.*)?$/.exec(path);
+  if (!dated || (dated[1] && !/^\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_story\.html$/.test(dated[1]))) return "";
+  return path;
 };
 
 const financialTimesPath = value => {
@@ -133,25 +137,30 @@ const isWireImage = image => typeof image === "string" &&
 const compactSlug = words => words.filter(word =>
   !["a", "an", "as", "at", "for", "in", "of", "the", "to"].includes(word)).join("-");
 
+const wireWords = text => text.toLowerCase().replaceAll("'", "").split(/[^a-z0-9]+/).filter(Boolean);
 const WZUU_REUTERS_AUTHOR = 1794118;
 const updatedReutersCover = async (slug, date, title, words, load) => {
   const original = slug.split("-");
-  const shared = new Set(words.filter(word => word.length >= 5 && original.includes(word)));
-  if (original.length < 6 || original[0] !== words[0] || shared.size < 2 ||
+  const longTitle = title.length > 180;
+  const shared = [...new Set(original.filter(word => word.length >= 5 && words.includes(word)))];
+  if (original.length < 6 || (!longTitle && original[0] !== words[0]) || shared.length < 2 ||
       words.filter(word => word.length >= 4 && !original.includes(word)).length < 2) return "";
 
-  // Updated headlines can retain the original slug. The partner's permalink uses local time.
+  // Long submissions can be summaries. Search with shared terms, then verify the full wire headline against the slug.
+  const query = longTitle ? shared.slice(0, 2).join(" ") : title;
   const posts = await load({
-    url: "https://wzuu.com/wp-json/wp/v2/posts?search=" + encodeURIComponent(title) + "&per_page=2",
+    url: "https://wzuu.com/wp-json/wp/v2/posts?search=" + encodeURIComponent(query) + "&per_page=2",
     json: true, parse: JSON.parse,
   });
   if (!Array.isArray(posts)) return "";
   const matches = posts.filter(post => {
     if (post?.status !== "publish" || post.type !== "post" || post.author !== WZUU_REUTERS_AUTHOR ||
-        !/^<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) || wireTitle(post.title?.rendered) !== title ||
+        !/^(?:<p>By [^<]{1,150}<\/p>\s*)?<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) ||
         typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
         (post.slug !== slug && compactSlug(post.slug.split("-")) !== slug)) return false;
+    const headline = wireTitle(post.title?.rendered);
+    if (longTitle ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;
     const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -165,8 +174,8 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
 const syndicatedReutersCover = async (path, title, load) => {
   const [, slug, date] = path.split("/").pop().match(/^([a-z0-9-]+)-(\d{4}-\d{2}-\d{2})$/) || [];
   const text = wireTitle(title);
-  if (!slug || slug.length < 40 || text.length > 180 || !/^[ -~]+$/.test(text)) return "";
-  const words = text.toLowerCase().replaceAll("'", "").split(/[^a-z0-9]+/).filter(Boolean);
+  if (!slug || slug.length < 40 || text.length > 300 || !/^[ -~]+$/.test(text)) return "";
+  const words = wireWords(text);
   if (words.length < 6) return "";
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
@@ -204,6 +213,9 @@ const findCover = async (articleUrl, title, load) => {
       washingtonPostPath(original.uri) === path && washingtonPostPath(card.uri) === path).map(({ card }) => card.thumb));
     return images.size === 1 ? [...images][0] : "";
   }
+
+  // Malformed story links must not fall through to a direct article request.
+  if (/^https:\/\/(?:www\.)?washingtonpost\.com\/[^?#]*_story\./i.test(articleUrl)) return "";
 
   const alPath = alPoliticsPath(articleUrl);
   if (alPath) {
