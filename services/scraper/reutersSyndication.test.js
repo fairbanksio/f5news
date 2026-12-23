@@ -228,3 +228,41 @@ test("Reuters search skips rewrites without enough original slug evidence", asyn
     assert.deepEqual(run.requests.map(r => r.url), [social]);
   }
 });
+
+const summary = "Wire report: Retailers in the example district have published detailed community plans. " +
+  "Shoppers in several towns will have new options, according to people familiar with the proposals.";
+const termsUrl = "https://wzuu.com/wp-json/wp/v2/posts?search=example%20retailers&per_page=2";
+const creditedPost = searchPost({
+  title: { rendered: "Example retailers outline major financing deal for Friday" },
+  content: { rendered: "<p>By Example Reporter</p>\n<p>EXAMPLE, Dec 18 (Reuters) - Details.</p>" },
+});
+
+test("Reuters uses shared terms for long summaries and verifies the full dated partner slug", async () => {
+  const run = searchRun([creditedPost], { expectedPartner: termsUrl });
+  assert.ok(summary.length > 180);
+  assert.equal(await run.resolve(rewrittenArticle, summary), image);
+  assert.equal(await run.resolve(rewrittenArticle, summary.padEnd(300, ".")), image);
+  assert.deepEqual(run.requests.map(r => r.url), [social, termsUrl]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters long summaries reject other stories, missing credit and ambiguous matches", async () => {
+  for (const posts of [
+    [searchPost()],
+    [{ ...creditedPost, author: 1 }],
+    [{ ...creditedPost, content: { rendered: "<p>By Example Reporter</p><p>EXAMPLE, Dec 18 - Details.</p>" } }],
+    [{ ...creditedPost, date_gmt: "2026-12-17T03:06:58" }],
+    [{ ...creditedPost, link: partner }],
+    [{ ...creditedPost, slug, link: partner, title: { rendered: title } }],
+    [creditedPost, creditedPost],
+  ]) {
+    const run = searchRun(posts, { expectedPartner: termsUrl });
+    assert.equal(await run.resolve(rewrittenArticle, summary), "");
+    assert.deepEqual(run.requests.map(r => r.url), [social, termsUrl]);
+  }
+  for (const text of [summary.padEnd(301, "."), summary.replace("Retailers", "Residents")]) {
+    const run = searchRun([creditedPost]);
+    assert.equal(await run.resolve(rewrittenArticle, text), "");
+    assert.deepEqual(run.requests, [expected[0]]);
+  }
+});
