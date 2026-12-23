@@ -1230,9 +1230,9 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: AP_TOP_STORIES_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "worldnews" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
-  ...["upshot", "us", "technology", "business"].map(section => ({
+  ...["upshot", "us", "technology", "business", "world"].map(section => ({
     url: `${NYT_RSS_BASE}${NYT_SECTION_FEEDS.get(section)}.xml`,
-    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: section === "business",
+    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: section === "business" || section === "world",
   })),
   { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
