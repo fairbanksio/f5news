@@ -1160,12 +1160,15 @@ const datedArticlePath = host => value => {
 
 const euromaidanPath = datedArticlePath("euromaidanpress.com");
 
-const nativeNewsPath = value => {
+const sectionArticlePath = host => value => {
   const url = URL.parse(value);
-  if (url?.hostname !== "nativenewsonline.net" || !isPublisherUrl(value, { httpsOnly: true }) ||
+  if (url?.hostname !== host || !isPublisherUrl(value, { httpsOnly: true }) ||
       !/^\/[a-z0-9-]+\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
+
+const nativeNewsPath = sectionArticlePath("nativenewsonline.net");
+const lawCrimePath = sectionArticlePath("lawandcrime.com");
 
 const pbsArticlePath = (value, section) => {
   const url = URL.parse(value);
@@ -1305,6 +1308,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
   { url: KANSAS_REFLECTOR_FEED, articlePath: datedArticlePath("kansasreflector.com"), imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
+  { url: "https://lawandcrime.com/feed/", articlePath: lawCrimePath, feedOnly: true,
+    featuredImagePath: "/lc/cnt/uploads/" },
   { url: "https://nativenewsonline.net/feed/", articlePath: nativeNewsPath, feedOnly: true,
     imageHost: "i0.wp.com", featuredImagePath: "/nativenewsonline.net/wp-content/uploads/" },
   { url: "https://euromaidanpress.com/feed/", articlePath: euromaidanPath,
@@ -1331,8 +1336,24 @@ const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
   return "";
 };
 
-const publisherFeaturedImage = (content, imageHost, path, imageInDescription) => {
+const lawCrimePhoto = (html, path) => {
+  const lead = html?.match(/^\s*(<div\b[^>]*>)\s*(<img\b[^>]*>)/i);
+  if (!lead) return "";
+  const wrapper = parseAttributes(lead[1]);
+  const id = wrapper.id?.match(/^attachment_(\d+)$/)?.[1];
+  const { src, width, class: classes } = parseAttributes(lead[2]);
+  const names = classes?.split(/\s+/);
+  if (!id || !wrapper.class?.split(/\s+/).includes("wp-caption") ||
+      !names?.includes("size-full") || !names.includes("wp-image-" + id)) return "";
+  const image = URL.parse(src);
+  return Number(width) >= 320 && image && /^am2[1-4]\.mediaite\.com$/.test(image.hostname) &&
+    isPublisherUrl(src, { httpsOnly: true }) && image.pathname.startsWith(path) &&
+    /^\d{4}\/\d{2}\/[^/]+\.(?:jpe?g|webp|png)$/i.test(image.pathname.slice(path.length)) ? image.href : "";
+};
+
+const publisherFeaturedImage = (content, { imageHost, featuredImagePath: path, imageInDescription, articlePath }) => {
   const html = content.match(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/)?.[1];
+  if (articlePath === lawCrimePath) return lawCrimePhoto(html, path);
   const wordpress = imageHost === "euromaidanpress.com";
   const leadingImage = wordpress ? /^\s*<p>\s*(<img\b[^>]*>)/i :
     imageInDescription ? /^\s*(<img\b[^>]*>)/i : /^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i;
@@ -1357,7 +1378,8 @@ const publisherFeaturedImage = (content, imageHost, path, imageInDescription) =>
   return "";
 };
 
-const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription, atom }) => {
+const publisherFeedImages = (xml, feed) => {
+  const { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription, atom } = feed;
   const images = new Map();
   // Keep offsets for feeds that wrap their featured image in CDATA.
   const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,
@@ -1377,7 +1399,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       continue;
     }
     if (featuredImagePath) {
-      if (articlePath === nativeNewsPath) {
+      if (articlePath === nativeNewsPath || articlePath === lawCrimePath) {
         const duplicate = images.has(article);
         images.set(article, "");
         if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
@@ -1388,7 +1410,7 @@ const publisherFeedImages = (xml, { articlePath, imageHost, enclosurePath, featu
       if (!content) continue;
       const [start, end] = content.indices[1];
       const offset = match.indices[1][0];
-      const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), imageHost, featuredImagePath, imageInDescription);
+      const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), feed);
       if (image) images.set(article, articlePath === euromaidanPath && images.has(article) ? "" : image);
       continue;
     }
