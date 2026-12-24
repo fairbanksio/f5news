@@ -898,26 +898,30 @@ const imageWidthFromBytes = (bytes) => {
 };
 
 // Keep the validated hostname for TLS and pin curl to a single public address.
-const cbcImageWidth = async (url, resolveHostname, signal, onFailure) => {
+const readPinnedResponse = async (url, resolveHostname, signal, onFailure, { article = false, maxTime = 1.5 } = {}) => {
   const results = await resolveHostname(url.hostname, { all: true });
   const addresses = Array.isArray(results) ? results : [results];
   const selected = selectPublicAddress(addresses);
   if (!selected || !addresses.every(({ address }) => isPublicAddress(address)) || signal.aborted) return null;
   const ip = net.isIPv6(selected.address) ? `[${selected.address}]` : selected.address;
+  const bodyLimit = article ? DEFAULT_MAX_BYTES : 65536;
+  const request = article
+    ? ["--compressed", ...Object.entries(DEFAULT_ARTICLE_HEADERS).flatMap(([key, value]) => ["--header", `${key}: ${value}`])]
+    : ["--range", "0-65535", "--header", "Accept: image/*", "--user-agent", F5_USER_AGENT];
   const child = childProcess.spawn("/usr/bin/curl", [
     "-q", "--silent", "--globoff", "--noproxy", "*", "--proto", "=https", "--http2",
-    "--resolve", `i.cbc.ca:443:${ip}`, "--retry", "0", "--max-time", "1.5",
-    "--no-location", "--no-buffer", "--include", "--range", "0-65535", "--header", "Accept: image/*", "--user-agent", F5_USER_AGENT,
+    "--resolve", `${url.hostname}:443:${ip}`, "--retry", "0", "--max-time", String(maxTime),
+    "--no-location", "--no-buffer", "--include", ...request,
     "--url", url.href,
   ], { env: {}, stdio: ["ignore", "pipe", "ignore"] });
   return new Promise((resolve) => {
     const headerLimit = 8192;
-    const bytes = Buffer.alloc(headerLimit + 65536);
+    const bytes = Buffer.alloc(headerLimit + bodyLimit);
     let size = 0;
     let body = 0;
     let done = false;
     const abort = () => finish(null, "request_timeout", undefined, true);
-    const finish = (width, reason, status, connectionFailure = false, widthOutcome) => {
+    const finish = (result, reason, status, connectionFailure = false, widthOutcome) => {
       if (done) return;
       done = true;
       signal.removeEventListener("abort", abort);
@@ -925,7 +929,7 @@ const cbcImageWidth = async (url, resolveHostname, signal, onFailure) => {
       child.stdout.destroy();
       if (reason) onFailure?.({ reason, status, ...(connectionFailure && !size ? { noResponse: true } : {}),
         ...(widthOutcome ? { widthOutcome } : {}) });
-      resolve(width);
+      resolve(result);
     };
     signal.addEventListener("abort", abort, { once: true });
     child.once("error", () => finish(null, "fetch_error", undefined, false, "process"));
@@ -939,19 +943,57 @@ const cbcImageWidth = async (url, resolveHostname, signal, onFailure) => {
     child.stdout.once("error", () => finish(null, "fetch_error"));
     child.stdout.on("data", chunk => {
       if (done) return;
+      const previous = size;
       size += chunk.copy(bytes, size);
       if (!body) {
         const end = bytes.subarray(0, size).indexOf("\r\n\r\n");
         if (end < 0 && size < headerLimit) return;
         if (end < 0 || end + 4 > headerLimit) return finish(null, "fetch_error");
-        const status = Number(/^HTTP\/[\d.]+ (\d{3})\b/.exec(bytes.toString("ascii", 0, end))?.[1]);
-        if (status !== 200 && status !== 206) return finish(null, "http_status", status);
+        const headers = bytes.toString("ascii", 0, end);
+        const status = Number(/^HTTP\/[\d.]+ (\d{3})\b/.exec(headers)?.[1]);
+        if (status !== 200 && (article || status !== 206)) return finish(null, "http_status", status);
+        if (article && !/^content-type:\s*text\/html(?:;|$)/im.test(headers)) return finish(null, "non_html_response", status);
         body = end + 4;
       }
-      const width = imageWidthFromBytes(bytes.subarray(body, Math.min(size, body + 65536)));
-      if (width || size - body >= 65536) finish(width);
+      const data = bytes.subarray(body, Math.min(size, body + bodyLimit));
+      if (article) {
+        // Include the overlap when the closing tag spans two chunks.
+        const end = data.indexOf("</head>", Math.max(0, previous - body - 6));
+        if (end >= 0) return finish(data.toString("utf8", 0, end + 7));
+        if (data.length === bodyLimit) finish(null, "no_meta_image", 200);
+        return;
+      }
+      const width = imageWidthFromBytes(data);
+      if (width || data.length === bodyLimit) finish(width);
     });
   });
+};
+
+// Chron can return HTTP 200 without metadata to the normal article client.
+// Read the canonical head in one HTTP/2 request and require the story's own Hearst photo.
+const chronCover = async (url, options) => {
+  if (!options.takePublisherRequest()) return "";
+  const timeout = Math.min(options.timeoutMs || DEFAULT_TIMEOUT_MS, 2000);
+  const controller = new AbortController();
+  const failure = ({ reason, status }) => reportArticleImageFailure(options, { url: url.href, reason, details: { status } });
+  try {
+    const head = await withTimeout(readPinnedResponse(url, options.resolveHostname || dns.lookup, controller.signal,
+      failure, { article: true, maxTime: timeout / 1000 }), timeout, () => controller.abort());
+    if (!head) return "";
+    const tags = head.replace(/<!--[^]*?-->|<(script|style)\b[^>]*>[^]*?<\/\1\s*>/gi, "");
+    const canonical = [...tags.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag)).filter(tag => tag.rel === "canonical");
+    const meta = [...tags.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag));
+    const photos = meta.filter(tag => tag.property === "og:image");
+    const image = photos[0]?.content;
+    if (canonical.length === 1 && canonical[0].href === url.href && photos.length === 1 &&
+        meta.every(tag => tag.name !== "twitter:image" || tag.content === image) &&
+        meta.every(tag => tag.property !== "og:url" || tag.content === url.href) &&
+        /^https:\/\/s\.hdnux\.com\/photos\/(?:\d+\/){6}rawImage\.jpg$/.test(image)) return image;
+    failure({ reason: "no_meta_image", status: 200 });
+  } catch {
+    failure({ reason: "fetch_error" });
+  }
+  return "";
 };
 
 const fetchImageWidth = async (url, options = {}) => {
@@ -967,7 +1009,7 @@ const fetchImageWidth = async (url, options = {}) => {
       const target = URL.parse(nextUrl);
       if (!options.fetchImpl && target?.origin === "https://i.cbc.ca" && !target.username && !target.password &&
           target.pathname.startsWith("/ais/")) {
-        return cbcImageWidth(target, resolveHostname, controller.signal, options.onImageFailure);
+        return readPinnedResponse(target, resolveHostname, controller.signal, options.onImageFailure);
       }
       if (!(await isSafeHttpUrl(nextUrl, { resolveHostname })) || controller.signal.aborted) return null;
       response = await fetchImpl(nextUrl, {
@@ -1687,6 +1729,10 @@ const imageSource = async (data, options = {}) => {
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
+    if (!options.fetchImpl && !options.fetchArticleImageImpl && parsedArticle?.origin === "https://www.chron.com" && !parsedArticle.username && !parsedArticle.password &&
+        /^\/(?:[a-z0-9-]+\/)+article\/[a-z0-9-]+-\d+\.php$/.test(parsedArticle.pathname)) {
+      return chronCover(new URL(parsedArticle.pathname, parsedArticle.origin), options);
+    }
     if (["www.texastribune.org", "texastribune.org"].includes(parsedArticle?.hostname)) {
       if (!isPublisherUrl(articleUrl, { httpsOnly: true }) ||
           !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(parsedArticle.pathname)) return "";
