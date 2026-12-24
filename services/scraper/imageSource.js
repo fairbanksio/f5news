@@ -1101,6 +1101,9 @@ const AP_INTERNATIONAL_FEED = "https://flipboard.com/@associatedpress/internatio
 const AP_TOP_STORIES_FEED = "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss";
 const AP_POLITICS_FEED = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
 const AP_BUSINESS_FEED = "https://flipboard.com/@associatedpress/business-and-finance-pbj3bpclz.rss";
+const AP_SPORTS_FEED = "https://flipboard.com/@associatedpress/sports-uv5v9mtcz.rss";
+// Slug terms only select the feed. The complete article path must still match.
+const AP_SPORTS_PATH = /(?:^\/article\/|-)(?:nba|wnba|nfl|nhl|mlb|ncaa|olympics|handball|basketball|football|soccer|baseball|hockey|tennis|world-cup)-/;
 const AP_NEWS_FALLBACKS = [AP_TOP_STORIES_FEED, AP_HEALTH_FEED, AP_BUSINESS_FEED];
 const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
 const NYT_RSS_BASE = "https://rss.nytimes.com/services/xml/rss/nyt/";
@@ -1435,6 +1438,11 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
+    if (feed.url === AP_SPORTS_FEED) {
+      const duplicate = images.has(article);
+      images.set(article, "");
+      if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
+    }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
       if (image) images.set(article, image);
@@ -1462,10 +1470,15 @@ const publisherFeedImages = (xml, feed) => {
       if (media?.length !== 1 || thumbnails?.length !== 1 || item.match(/<link\s*>/gi)?.length !== 1) continue;
       const { type, url } = parseAttributes(media[0]);
       const image = URL.parse(url);
-      if (type !== "image/jpeg" || parseAttributes(thumbnails[0]).url !== url ||
-          image?.hostname !== imageHost || !isPublisherUrl(url, { httpsOnly: true }) ||
-          !/^\/[\da-f]{2}\/[\da-f]{2}\/[\da-f]{28}\/[\w.-]+\.jpe?g$/i.test(image.pathname) ||
-          /politico-cms-shared-graphic/i.test(image.pathname)) continue;
+      if (parseAttributes(thumbnails[0]).url !== url || image?.hostname !== imageHost ||
+          !isPublisherUrl(url, { httpsOnly: true }) || /politico-cms-shared-graphic/i.test(image.pathname)) continue;
+      const asset = image.pathname.match(/^\/[\da-f]{2}\/[\da-f]{2}\/[\da-f]{28}\/(.+)$/i)?.[1];
+      const photo = type === "image/jpeg" && /^[\w.-]+\.jpe?g$/i.test(asset);
+      const graphic = type === "image/png" && /^[\w.-]+\.png$/i.test(asset);
+      // Politico labels its hosted Getty photos as binary. Only accept the credited asset path.
+      const getty = type === "application/octet-stream" && /^https-delivery-gettyimages\.com\/downloads\/\d+$/.test(asset) &&
+        /<media:credit\b[^>]*>[^<]*Getty Images[^<]*<\/media:credit>/i.test(item);
+      if (!photo && !graphic && !getty) continue;
       images.set(article, images.has(article) ? "" : image.href);
       continue;
     }
@@ -1767,9 +1780,19 @@ const imageSource = async (data, options = {}) => {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
       if (!article) continue;
-      // Start with RSS. Use the last completed check so a deferred redirect keeps its turn.
-      if (feed.url === AP_TOP_STORIES_FEED && data.thumbnailQualityCheckedAt && new Date(data.thumbnailQualityCheckedAt).getUTCHours() % 2 === 1) {
-        return publisherCards.apCover(article, data.title, load, apArticlePath);
+      // Switch sources on a later completed check without adding a request on a miss.
+      const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
+      if (feed.articlePath === politicoPath && lastHour !== null && lastHour % 2 === 1 && ["politics", "worldnews"].includes(data.sub)) {
+        const url = data.sub === "worldnews" ? "https://rss.politico.com/defense.xml" : "https://rss.politico.com/politics-news.xml";
+        const section = await load({ ...feed, url });
+        return section?.get(article) || "";
+      }
+      if (feed.url === AP_TOP_STORIES_FEED && lastHour !== null) {
+        if (lastHour % 2 === 1) return publisherCards.apCover(article, data.title, load, apArticlePath);
+        if (AP_SPORTS_PATH.test(article)) {
+          const sports = await load({ ...feed, url: AP_SPORTS_FEED });
+          return sports?.get(article) || "";
+        }
       }
       const feedTimeoutMs = feed.timeoutMs || NYT_FALLBACK_TIMEOUT_MS;
       const images = await cachedPublisherFeed(feed,
@@ -1784,8 +1807,9 @@ const imageSource = async (data, options = {}) => {
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
       if (feed.url === AP_US_NEWS_FEED) {
         if (!images) return "";
-        // News has one AP lookup left. Rotate feeds on successive hourly runs.
-        const url = AP_NEWS_FALLBACKS[new Date().getUTCHours() % AP_NEWS_FALLBACKS.length];
+        // Sports gets the first fallback slot for sports stories. Later checks use the normal rotation.
+        const url = lastHour === null && AP_SPORTS_PATH.test(article)
+          ? AP_SPORTS_FEED : AP_NEWS_FALLBACKS[new Date().getUTCHours() % AP_NEWS_FALLBACKS.length];
         const fallback = await load({ ...feed, url });
         return fallback?.get(article) || "";
       }
