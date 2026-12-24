@@ -229,7 +229,7 @@ const findMissingThumbnailPosts = async (
       } },
       { $sort: { inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } },
       { $limit: limit },
-      { $unset: ["inFeedWindow", "coverWaitSince", "thumbnailQualityCheckedAt"] },
+      { $unset: ["inFeedWindow", "coverWaitSince"] },
     ]).option(persistenceOptions({}, deadline));
   }
 

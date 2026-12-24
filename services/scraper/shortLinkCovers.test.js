@@ -235,3 +235,83 @@ for (const { name, article, handle, shortHost, did, sub } of [
     }
   });
 }
+
+const apDid = "did:plc:a67zdrt4nl2tv2qojpngogbq";
+const apArticle = "https://apnews.com/article/council-funding-0123456789abcdef0123456789abcdef";
+const apRss = "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss";
+const apSocial = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=apnews.com&limit=50&filter=posts_no_replies";
+const short = "https://bit.ly/Example1";
+const photo = "https://cdn.bsky.app/img/feed_thumbnail/plain/" + apDid + "/bafyfixture";
+const apPost = { sub: "worldnews", title, url: apArticle, thumbnailQualityCheckedAt: new Date("2026-12-18T23:42:00Z") };
+const apCard = (uri = short, headline = title) => ({ post: {
+  uri: "at://" + apDid + "/app.bsky.feed.post/example",
+  author: { did: apDid, handle: "apnews.com" },
+  record: { $type: "app.bsky.feed.post", embed: { $type: "app.bsky.embed.external", external: {
+    uri, title: headline, thumb: { $type: "blob", ref: { $link: "bafyfixture" } },
+  } } },
+  embed: { $type: "app.bsky.embed.external#view", external: { uri, title: headline, thumb: photo } },
+} });
+
+function apRun({ feed = [apCard()], budget = 2, location = apArticle + "?utm_source=bluesky", status = 301 } = {}) {
+  const requests = [];
+  const options = {
+    publisherOnly: true, takePublisherRequest: () => budget-- > 0,
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+    fetchImpl: async (url, request) => {
+      requests.push([url, request.method || "GET"]);
+      assert.equal(request.redirect, "manual");
+      if (url === short) return { ok: false, status, headers: new Headers({ location }) };
+      return { ok: true, status: 200, headers: new Headers({ "content-type": url === apSocial ? "application/json" : "application/rss+xml" }),
+        text: async () => url === apSocial ? JSON.stringify({ feed }) : "<rss/>" };
+    },
+  };
+  return { requests, resolve: changes => imageSource({ ...apPost, ...changes }, options) };
+}
+
+test("AP World News starts with RSS and alternates sources on retries under the shared limit", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 19, 0, 42) });
+  const first = apRun();
+  assert.equal(await first.resolve({ thumbnailQualityCheckedAt: undefined }), "");
+  assert.deepEqual(first.requests, [[apRss, "GET"]]);
+  const retry = apRun();
+  assert.equal(await retry.resolve({ title: "Different headline for another story on the same feed" }), "");
+  assert.equal(await retry.resolve(), photo);
+  assert.equal(await retry.resolve(), photo);
+  assert.deepEqual(retry.requests, [[apSocial, "GET"], [short, "HEAD"]]);
+  t.mock.timers.tick(3600000);
+  const later = apRun();
+  assert.equal(await later.resolve(), "");
+  assert.deepEqual(later.requests, [[apRss, "GET"]]);
+});
+
+test("AP World News requires the exact AP destination and stops after denial or restriction", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 19, 0, 42) });
+  for (const location of [apArticle.replace("0123", "9123"), apArticle.replace("apnews.com", "apnews.com.example"),
+    apArticle.replace("council-", "other-"), apArticle + "#fragment", short]) {
+    const run = apRun({ location });
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [[apSocial, "GET"], [short, "HEAD"]]);
+  }
+  for (const options of [{ budget: 0 }, { budget: 1 }, { status: 403 }, { status: 429 }]) {
+    const run = apRun(options);
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [[apSocial, "GET"], [short, "HEAD"]].slice(0, options.budget ?? 2));
+  }
+});
+
+test("AP World News rejects spoofed, conflicting, reused and ambiguous card photos", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 19, 0, 42) });
+  const wrongAuthor = apCard();
+  wrongAuthor.post.author.did = "did:plc:other";
+  const wrongTitle = apCard();
+  wrongTitle.post.record.embed.external.title = "Different title";
+  const wrongImage = apCard();
+  wrongImage.post.record.embed.external.thumb.ref.$link = "bafyother";
+  for (const feed of [[wrongAuthor], [wrongTitle], [wrongImage], [apCard(short + "?query")], [apCard(), apCard()],
+    [apCard(), apCard(short + "2", "Different story")]]) {
+    const run = apRun({ feed });
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [[apSocial, "GET"]]);
+  }
+});
