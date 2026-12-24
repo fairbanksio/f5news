@@ -91,3 +91,70 @@ test("Politico denied publisher budgets make no requests", async () => {
   assert.equal(await imageSource({ url: article }, options), "");
   assert.deepEqual(requests, []);
 });
+
+const sectionCheck = { url: article, thumbnailQualityCheckedAt: new Date("2026-12-21T01:05:00Z") };
+const png = cover.replace("sample.jpg", "illustration.png");
+const getty = cover.replace("sample.jpg", "https-delivery-gettyimages.com/downloads/123456");
+const credited = media(getty, getty, "application/octet-stream").replace("<media:thumbnail",
+  '<media:credit scheme="urn:ebu">Photographer/Getty Images</media:credit><media:thumbnail');
+
+for (const [sub, section, content, expected] of [
+  ["politics", "politics-news", media(png, png, "image/png"), png],
+  ["worldnews", "defense", credited, getty],
+]) {
+  test(`Politico ${sub} can switch to one cached section feed on a later check`, async () => {
+    const requests = [];
+    const options = optionsFor(async url => {
+      requests.push(url);
+      return response(item(article, content));
+    });
+    let charges = 0;
+    options.takePublisherRequest = () => ++charges <= 1;
+    const query = { ...sectionCheck, sub };
+    assert.equal(await imageSource({ ...query, url: article + "?ref=share" }, options), expected);
+    assert.equal(await imageSource({ ...query, url: article.replace("sample-story", "other") }, options), "");
+    assert.equal(await imageSource(query, options), expected);
+    assert.deepEqual(requests, [`https://rss.politico.com/${section}.xml`]);
+    assert.equal(charges, 1);
+  });
+}
+
+test("Politico keeps White House on first checks and alternate retries", async () => {
+  const requests = [];
+  const options = optionsFor(async url => {
+    requests.push(url);
+    return response(item());
+  });
+  const query = { url: article, sub: "politics" };
+  assert.equal(await imageSource(query, options), cover);
+  assert.equal(await imageSource({ ...query, thumbnailQualityCheckedAt: new Date("2026-12-21T02:00:00Z") }, options), cover);
+  assert.deepEqual(requests, [feed]);
+});
+
+test("Politico section feeds stop on budget denial or throttling", async () => {
+  const query = { ...sectionCheck, sub: "politics" };
+  const requests = [];
+  const options = optionsFor(async url => {
+    requests.push(url);
+    return { ok: false, status: 429, headers: headers(), body: Readable.from([]) };
+  });
+  assert.equal(await imageSource(query, { ...options, takePublisherRequest: () => false }), "");
+  assert.deepEqual(requests, []);
+  assert.equal(await imageSource(query, options), "");
+  assert.deepEqual(requests, ["https://rss.politico.com/politics-news.xml"]);
+});
+
+test("Politico rejects unverified binary assets and mismatched graphics", async () => {
+  for (const candidate of [
+    media(getty, getty, "application/octet-stream"),
+    credited.replaceAll("gettyimages.com", "gettyimages.com.example.org"),
+    credited.replaceAll("123456", "123456.jpg"),
+    credited.replace("Getty Images", "Another agency"),
+    media(png, cover, "image/png"),
+    media(png, png, "image/jpeg"),
+    media(cover, cover, "application/octet-stream"),
+  ]) {
+    const options = optionsFor(async () => response(item(article, candidate)));
+    assert.equal(await imageSource({ ...sectionCheck, sub: "worldnews" }, options), "");
+  }
+});

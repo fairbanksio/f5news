@@ -8,6 +8,7 @@ const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
 const apTop = "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss";
 const apBusiness = "https://flipboard.com/@associatedpress/business-and-finance-pbj3bpclz.rss";
 const apPolitics = "https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss";
+const apSports = "https://flipboard.com/@associatedpress/sports-uv5v9mtcz.rss";
 const scmpFeed = "https://www.scmp.com/rss/5/feed/";
 const apStory = "https://apnews.com/article/dengue-update-91138957e88833c03ef09dc1ba7c5d7c";
 const scmpStory = "https://www.scmp.com/news/world/united-states-canada/article/3377812/senate-funding-update";
@@ -169,6 +170,88 @@ test("AP News shares Business covers across exact matches within two lookups", a
   assert.deepEqual(requests, [apUs, apBusiness]);
 });
 
+test("AP News uses Sports after a U.S. News miss and shares exact matches within two lookups", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
+  const stories = ["nba-schedule", "world-handball-final", "winter-olympics"].map((slug, index) =>
+    apStory.replace("dengue-update-9113", `${slug}-${8113 + index}`));
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 2,
+    fetchImpl: async url => {
+      requests.push(url);
+      const items = url === apSports ? stories.map(story =>
+        item(story + "?utm_source=flipboard", media(apImage, 1200))).join("") : "";
+      return xml(items, "http://search.yahoo.com/mrss/");
+    },
+    fetchArticleImageImpl: async () => "unexpected article fallback",
+  };
+  const cover = url => imageSource({ sub: "news", url }, options);
+  assert.equal(await cover(stories[0].replace("8113", "9113")), "");
+  for (const story of stories) assert.equal(await cover(story + "?ref=share"), apImage);
+  assert.equal(await imageSource({
+    sub: "worldnews", url: stories[2], thumbnailQualityCheckedAt: new Date(Date.UTC(2026, 11, 21)),
+  }, options), apImage);
+  assert.deepEqual(requests, [apUs, apSports]);
+});
+
+test("AP Sports declines conflicting photos for the same article", async () => {
+  const url = apStory.replace("dengue-update", "nba-finals");
+  const conflict = item(url, media(apImage, 599)) + item(url, media(apImage.replace("image/", "other/"), 1200));
+  assert.equal(await imageSource({ url, sub: "news" }, {
+    ...scheduled, takePublisherRequest: () => true,
+    fetchImpl: async feed => xml(feed === apSports ? conflict : "", "http://search.yahoo.com/mrss/"),
+  }), "");
+});
+
+test("AP News retries use the regular rotation even for sports stories", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
+  const story = apStory.replace("dengue-update", "nba-schedule");
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < 2,
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(url === apFeed ? item(story, media(apImage, 1200)) : "", "http://search.yahoo.com/mrss/");
+    },
+  };
+  assert.equal(await imageSource({ sub: "news", url: story, thumbnailQualityCheckedAt: new Date(Date.UTC(2026, 11, 21)) }, options), apImage);
+  assert.deepEqual(requests, [apUs, apFeed]);
+});
+
+test("AP World News starts with Top Stories and substitutes Sports on even-hour retries", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 3) });
+  const story = apStory.replace("dengue-update", "world-handball-final");
+  const apBluesky = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=apnews.com&limit=50&filter=posts_no_replies";
+  const requests = [];
+  let remaining;
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => remaining-- > 0,
+    fetchImpl: async url => {
+      requests.push(url);
+      if (url === apBluesky) {
+        return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }),
+          text: async () => JSON.stringify({ feed: [] }) };
+      }
+      return xml(url === apSports ? item(story, media(apImage, 1200)) : "", "http://search.yahoo.com/mrss/");
+    },
+    fetchArticleImageImpl: async () => "unexpected article fallback",
+  };
+  const cover = (url, thumbnailQualityCheckedAt) => {
+    remaining = 1;
+    return imageSource({ sub: "worldnews", url, thumbnailQualityCheckedAt }, options);
+  };
+  const even = new Date(Date.UTC(2026, 11, 21, 2));
+  const odd = new Date(Date.UTC(2026, 11, 21, 1));
+  assert.equal(await cover(story), "");
+  assert.equal(await cover(story, odd), "");
+  assert.equal(await cover(story.replace("9113", "7331"), even), "");
+  assert.equal(await cover(story + "?ref=share", even), apImage);
+  assert.deepEqual(requests, [apTop, apBluesky, apSports]);
+});
+
 test("AP News stops without article requests when feeds miss or requests are restricted", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
   for (const scenario of ["miss", "denied", "second denied", "403", "429", "500", "failure"]) {
@@ -190,6 +273,25 @@ test("AP News stops without article requests when feeds miss or requests are res
       assert.equal(await imageSource({ sub: "news", url: apStory }, options), "");
       assert.deepEqual(requests, expected);
     });
+  }
+});
+
+test("AP News stops before Sports when the U.S. News request is restricted or the second lookup is denied", async () => {
+  const story = apStory.replace("dengue-update", "winter-olympics");
+  for (const restricted of [false, true]) {
+    const requests = [];
+    const options = {
+      ...scheduled,
+      takePublisherRequest: () => restricted || requests.length === 0,
+      fetchImpl: async url => {
+        requests.push(url);
+        if (restricted) return { ok: false, status: 429, headers: { get: () => null } };
+        return xml("", "http://search.yahoo.com/mrss/");
+      },
+      fetchArticleImageImpl: async () => "unexpected article fallback",
+    };
+    assert.equal(await imageSource({ sub: "news", url: story }, options), "");
+    assert.deepEqual(requests, [apUs]);
   }
 });
 
