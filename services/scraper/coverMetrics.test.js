@@ -38,7 +38,7 @@ test("snapshot counts current cards, measured widths, missing covers, and contin
   assert.equal(newPostModel.calls.length, 1);
   assert.deepEqual(newPostModel.calls[0], [
     { upvoteCount: { $gt: 5 }, sub: "news", created_utc: { $gt: currentDate.getTime() / 1000 - 14400 } },
-    { _id: 0, thumbnail: 1, thumbnailMeasuredWidth: 1, thumbnailPreviewSince: 1 },
+    { _id: 0, url: 1, thumbnail: 1, thumbnailMeasuredWidth: 1, thumbnailPreviewSince: 1 },
     { lean: true, sort: { upvoteCount: -1, created_utc: 1 }, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 },
   ]);
 });
@@ -84,4 +84,20 @@ test("deadline is checked again before fallback and permits a bounded query at t
   assert.equal(newPostModel.calls.length, 1);
   assert.equal(newPostModel.calls[0][2].timeoutMS, 1000);
   assert.equal(newPostModel.calls[0][2].maxTimeMS, 1000);
+});
+
+test("publisher samples group visible previews by article domain and exclude placeholders", async () => {
+  const publisherSamples = new Map();
+  const newPostModel = modelWith([
+    { thumbnail, url: "https://news.example.co.uk/story?key=hidden", thumbnailPreviewSince: new Date(0) },
+    { thumbnail, url: "https://www.example.co.uk/next" },
+    { thumbnail, url: "https://other.org/story", thumbnailMeasuredWidth: 320 },
+    { thumbnail: "default", url: "https://other.org/empty" },
+    { thumbnail, url: "invalid", thumbnailPreviewSince: new Date("invalid") },
+  ]);
+  await coverSnapshot({ ...args, newPostModel, publisherSamples });
+  assert.deepEqual([...publisherSamples], [
+    ["example.co.uk", { PublisherPreview: [1, 0] }],
+    ["other", { PublisherPreview: [0] }],
+  ]);
 });
