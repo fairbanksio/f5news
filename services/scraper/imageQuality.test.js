@@ -40,7 +40,7 @@ const model = (posts) => ({
       coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
     });
     assert.deepEqual(order, { $sort: { inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } });
-    assert.deepEqual(unset, { $unset: ["inFeedWindow", "coverWaitSince", "thumbnailQualityCheckedAt"] });
+    assert.deepEqual(unset, { $unset: ["inFeedWindow", "coverWaitSince"] });
     const priority = post => Number(post.created_utc > cutoff && post.upvoteCount > 5);
     const waitSince = (post) => post.thumbnailQualityCheckedAt?.getTime() ?? post.created_utc * 1000;
     const selected = posts.filter((post) => matches(post, match.$match))
@@ -50,7 +50,7 @@ const model = (posts) => ({
       option({ maxTimeMS, timeoutMS }) {
         assert.ok(maxTimeMS > 0 && maxTimeMS <= 5000);
         assert.ok(timeoutMS > 0 && timeoutMS <= 10000);
-        return Promise.resolve(selected.map(({ thumbnailQualityCheckedAt: _qualityCheckedAt, ...post }) => post));
+        return Promise.resolve(selected.map(post => ({ ...post })));
       },
     };
   },

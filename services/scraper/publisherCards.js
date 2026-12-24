@@ -97,9 +97,11 @@ const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersj
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
 const bloomberg = authorFeed("bloomberg.com", "did:plc:uewxgchsjy4kmtu7dcxa77us");
 
+const associatedPress = authorFeed("apnews.com", "did:plc:a67zdrt4nl2tv2qojpngogbq");
+const bitly = /^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/;
 const shortLinkFeeds = [
   { articlePath: bloombergPath, feed: bloomberg, shortLink: /^https:\/\/bloom\.bg\/[a-zA-Z0-9]+$/ },
-  { articlePath: usaTodayPath, feed: authorFeed("usatoday.com", "did:plc:2h5oj7dfciesiknuazc3s3mo"), shortLink: /^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/ },
+  { articlePath: usaTodayPath, feed: authorFeed("usatoday.com", "did:plc:2h5oj7dfciesiknuazc3s3mo"), shortLink: bitly },
   { articlePath: financialTimesPath, feed: financialTimes, shortLink: /^https:\/\/ft\.trib\.al\/[a-zA-Z0-9]+$/ },
   { articlePath: reutersPath, feed: authorFeed("reuters.com", "did:plc:jbvnehrrdqoulco4rf5gxg5r"), shortLink: /^https:\/\/reut\.rs\/[a-zA-Z0-9]+$/ },
 ];
@@ -241,21 +243,27 @@ const findCover = async (articleUrl, title, load) => {
     return alPoliticsPath(destination) === alPath ? fullsize : "";
   }
 
-  for (const { articlePath, feed, shortLink } of shortLinkFeeds) {
-    const article = articlePath(articleUrl);
-    if (!article) continue;
-    const cards = await load(feed);
-    const matches = cards?.filter(({ original, card }) =>
-      typeof card.uri === "string" && shortLink.test(card.uri) &&
-      original.uri === card.uri && matchesTitle(title, card.title, feed));
-    if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
-    if (matches?.length !== 1) return "";
-    const { uri, thumb } = matches[0].card;
-    if (feed === bloomberg && cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
-    const destination = await load({ url: uri, redirectOnly: true });
-    return articlePath(destination) === article && !URL.parse(destination).hash ? thumb : "";
+  for (const source of shortLinkFeeds) {
+    const article = source.articlePath(articleUrl);
+    if (article) return shortLinkCover(article, title, load, source);
   }
   return null;
 };
 
-module.exports = { findCover };
+const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }) => {
+  const cards = await load(feed);
+  const matches = cards?.filter(({ original, card }) =>
+    typeof card.uri === "string" && shortLink.test(card.uri) &&
+    original.uri === card.uri && (feed !== associatedPress || original.title === card.title) && matchesTitle(title, card.title, feed));
+  if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
+  if (matches?.length !== 1) return "";
+  const { uri, thumb } = matches[0].card;
+  if ((feed === bloomberg || feed === associatedPress) && cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
+  const destination = await load({ url: uri, redirectOnly: true });
+  return articlePath(destination) === article && !URL.parse(destination).hash ? thumb : "";
+};
+
+const apCover = (article, title, load, articlePath) =>
+  shortLinkCover(article, title, load, { articlePath, feed: associatedPress, shortLink: bitly });
+
+module.exports = { findCover, apCover };
