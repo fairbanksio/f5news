@@ -281,8 +281,19 @@ test("AP World News starts with RSS and alternates sources on retries under the 
   assert.deepEqual(retry.requests, [[apSocial, "GET"], [short, "HEAD"]]);
   t.mock.timers.tick(3600000);
   const later = apRun();
-  assert.equal(await later.resolve(), "");
+  assert.equal(await later.resolve({ thumbnailQualityCheckedAt: new Date("2026-12-19T00:42:00Z") }), "");
   assert.deepEqual(later.requests, [[apRss, "GET"]]);
+});
+
+test("AP World News keeps a deferred redirect eligible across the next hour", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 19, 0, 42) });
+  const denied = apRun({ budget: 1 });
+  assert.equal(await denied.resolve(), "");
+  assert.deepEqual(denied.requests, [[apSocial, "GET"]]);
+  t.mock.timers.tick(3600000);
+  const retry = apRun();
+  assert.equal(await retry.resolve(), photo);
+  assert.deepEqual(retry.requests, [[apSocial, "GET"], [short, "HEAD"]]);
 });
 
 test("AP World News requires the exact AP destination and stops after denial or restriction", async t => {
