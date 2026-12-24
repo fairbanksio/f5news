@@ -1,4 +1,4 @@
-const { coverSnapshot } = require("./coverMetrics");
+const { coverSnapshot, recordPublisherSample } = require("./coverMetrics");
 const { getDomain } = require("tldts");
 const { probeRedditOAuth } = require("./oauth-probe");
 const mongoose = require("./db");
@@ -497,12 +497,13 @@ const backfillMissingPostImages = async (
         metrics[measuredWidth ? "resolved" : "missing"] += 1;
         if (!measuredWidth) return;
       }
+      const preview = !generic && (post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail)) === 140;
       const updated = await saveOptionalThumbnail(newPostModel, post, measuredWidth ? thumbnail : null, subreddit, "backfill", metrics, logger, redactionValues, { qualityCheckedAt: now(), measuredWidth, thumbnailCandidate, deadline });
-      if (publisherOnly && updated) {
-        metrics.updated += 1;
-        if (!generic && (post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail)) === 140 && measuredWidth > 140) {
-          metrics.previewUpgrades = (metrics.previewUpgrades || 0) + 1;
-        }
+      if (publisherOnly && updated) metrics.updated += 1;
+      if (publisherOnly && preview) {
+        const upgraded = updated && measuredWidth > 140;
+        if (upgraded) metrics.previewUpgrades = (metrics.previewUpgrades || 0) + 1;
+        recordPublisherSample(job?.publisherSamples, articleUrl, "PublisherUpgrade", upgraded);
       }
       return;
     }
@@ -656,7 +657,8 @@ const logCoverSnapshot = async (feed, dependencies, deadline) => {
   const { logger, now, newPostModel } = dependencies;
   const { subreddit, job } = feed;
   try {
-    const inventory = await coverSnapshot({ newPostModel, subreddit, now, deadline });
+    const publisherSamples = feed.publisherSamples || new Map();
+    const inventory = await coverSnapshot({ newPostModel, subreddit, now, deadline, publisherSamples });
     if (!inventory) return;
     const timestamp = now().getTime();
     const counts = { ...inventory, CoverUpgrades: job.previewUpgrades || 0, CoverRepairs: job.publisherCoversUpdated || 0 };
@@ -672,6 +674,19 @@ const logCoverSnapshot = async (feed, dependencies, deadline) => {
       Service: "scraper", Subreddit: subreddit, Operation: "covers",
       CoverSnapshot: Math.floor(timestamp / 1000), ...counts,
     });
+    for (const [Publisher, samples] of publisherSamples) {
+      logStructured(logger, {
+        _aws: {
+          Timestamp: timestamp,
+          CloudWatchMetrics: [{
+            Namespace: IMAGE_METRIC_NAMESPACE,
+            Dimensions: [["Service", "Subreddit", "Operation", "Publisher"]],
+            Metrics: Object.keys(samples).map(Name => ({ Name, Unit: "Count" })),
+          }],
+        },
+        Service: "scraper", Subreddit: subreddit, Operation: "publisher", Publisher, ...samples,
+      });
+    }
   } catch {
     // Missing telemetry must neither fail a refresh nor report an empty feed.
     logStructured(logger, { eventType: "COVER_SNAPSHOT_FAILED", subreddit });
@@ -700,7 +715,8 @@ const repairScheduledCovers = async (feeds, dependencies, deadline) => {
     publishers.clear();
     publisherRequestBudget.perPublisher = isHourlyFeed(feed.subreddit)
       ? HOURLY_PER_PUBLISHER_LIMIT : SCHEDULED_PUBLISHER_LOOKUP_LIMIT;
-    const job = {};
+    feed.publisherSamples = new Map();
+    const job = { publisherSamples: feed.publisherSamples };
     // Later candidates may have cached feed images even when all lookup slots are used.
     const options = { ...dependencies, deadline, job, publisherOnly: true, publisherRequestBudget };
     const metrics = await backfillMissingPostImages(feed.subreddit, options);
