@@ -8,6 +8,7 @@ const PostSchema = new mongoose.Schema({
   thumbnail: 'string',
   thumbnailCandidate: 'string',
   thumbnailMeasuredWidth: { type: Number, select: false },
+  thumbnailPreviewSince: { type: Date, select: false },
   thumbnailQualityCheckedAt: { type: Date, select: false },
   created_utc: 'number',
   upvoteCount: 'number',

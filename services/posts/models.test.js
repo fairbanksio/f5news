@@ -20,6 +20,7 @@ test("explicit fetchedAt values are preserved", () => {
 
 test("thumbnail quality metadata is excluded from ordinary post queries", () => {
   const Post = require("./models/post");
+  assert.equal(Post.schema.path("thumbnailPreviewSince").options.select, false);
   assert.equal(Post.schema.path("thumbnailQualityCheckedAt").options.select, false);
   assert.equal(Post.schema.path("thumbnailMeasuredWidth").options.select, false);
 });

@@ -528,7 +528,7 @@ test("scheduled cover repairs compare measured width with the current preview", 
     [null, false, "image_width_unavailable"],
     [null, false, "http_status", { reason: "http_status", status: 403 }],
   ]) {
-    const stored = record();
+    const stored = record({ ups: 100 });
     const events = [];
     let snapshots = 0;
     let checks = 0;
@@ -550,6 +550,15 @@ test("scheduled cover repairs compare measured width with the current preview", 
     assert.equal(stored.thumbnail, upgraded ? cover : small);
     assert.equal(snapshots, 1);
     assert.equal(checks, 1);
+    const snapshot = events.find(entry => entry.Operation === "covers");
+    assert.equal(snapshot.Subreddit, "politics");
+    assert.equal(snapshot.CoverCards, 1);
+    assert.equal(snapshot.CoverTiny, upgraded ? 0 : 1);
+    assert.equal(snapshot.CoverRepairs, Number(upgraded));
+    assert.equal(snapshot.CoverUpgrades, Number(upgraded));
+    assert.equal(snapshot.CoverSnapshot, now.getTime() / 1000);
+    assert.deepEqual(snapshot._aws.CloudWatchMetrics[0].Dimensions, [["Service", "Subreddit", "Operation"]]);
+    assert.equal(JSON.stringify(snapshot).includes(stored.url), false);
     const rejected = events.find(({ eventType }) => eventType === "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED");
     assert.equal(rejected?.reason, reason);
     if (rejected) {
@@ -1137,4 +1146,53 @@ test("Canadian Press World shares AP's hourly lookup and image limits", async ()
   assert.equal(measured.length, 2);
   assert.equal(posts[1].thumbnailMeasuredWidth, 980);
   assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+});
+
+test("preview age survives repeated writes and upgrades count only after a successful save", async () => {
+  for (const accept of [true, false]) {
+    const since = new Date(now.getTime() - 7200000);
+    const stored = record({ ups: 100, thumbnailPreviewSince: since });
+    const db = model([stored]);
+    const write = db.findOneAndUpdate;
+    const events = [];
+    let observed = false;
+    db.findOneAndUpdate = async (filter, update) => {
+      if (update.$set.thumbnail === small) {
+        observed = update.$min?.thumbnailPreviewSince instanceof Date;
+      }
+      if (update.$set.thumbnailMeasuredWidth) {
+        if (!accept) return null;
+        if (update.$unset?.thumbnailPreviewSince) delete stored.thumbnailPreviewSince;
+      }
+      return write(filter, update);
+    };
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => [{ data: { ...stored } }],
+      mongooseClient: { connect: async () => {} }, newPostModel: db, now: () => now,
+      logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+      imageSourceImpl: async () => "https://publisher.example/photo.jpg",
+      fetchImageWidthImpl: async () => 1280,
+    });
+    await handler({ subreddit: "politics", scheduled: true });
+    const snapshot = events.find(entry => entry.Operation === "covers");
+    assert.equal(observed, true);
+    assert.equal(stored.thumbnailPreviewSince, accept ? undefined : since);
+    assert.equal(snapshot.CoverStuck, accept ? 0 : 1);
+    assert.equal(snapshot.CoverUpgrades, Number(accept));
+  }
+});
+
+test("a failed snapshot leaves the scheduled job successful without false zero metrics", async () => {
+  const events = [];
+  const db = model([]);
+  db.find = () => { throw new Error("read failed"); };
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => [{ data: record() }],
+    mongooseClient: { connect: async () => {} }, newPostModel: db, now: () => now,
+    logger: { log: line => events.push(JSON.parse(line)) },
+  });
+  await handler({ subreddit: "news", scheduled: true });
+  assert.ok(events.some(entry => entry.eventType === "SCRAPER_JOB_COMPLETED" && entry.outcome === "success"));
+  assert.ok(events.some(entry => entry.eventType === "COVER_SNAPSHOT_FAILED"));
+  assert.ok(!events.some(entry => entry.Operation === "covers"));
 });
