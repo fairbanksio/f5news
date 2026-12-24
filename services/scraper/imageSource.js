@@ -1699,6 +1699,10 @@ const imageSource = async (data, options = {}) => {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
       if (!article) continue;
+      // Start with RSS. On alternate hourly retries, reserve both AP slots for the card and its redirect.
+      if (feed.url === AP_TOP_STORIES_FEED && data.thumbnailQualityCheckedAt && new Date().getUTCHours() % 2 === 0) {
+        return publisherCards.apCover(article, data.title, load, apArticlePath);
+      }
       const feedTimeoutMs = feed.timeoutMs || NYT_FALLBACK_TIMEOUT_MS;
       const images = await cachedPublisherFeed(feed,
         SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || feedTimeoutMs, feedTimeoutMs));
