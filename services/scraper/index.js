@@ -1,3 +1,4 @@
+const { coverSnapshot } = require("./coverMetrics");
 const { getDomain } = require("tldts");
 const { probeRedditOAuth } = require("./oauth-probe");
 const mongoose = require("./db");
@@ -277,9 +278,17 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
     }
   }
 
+  // A repeat listing must not reset the age of an unchanged 140px preview.
+  const update = { $set: fields };
+  const width = measuredWidth ?? (thumbnail ? imageUrlWidth(thumbnail) : data.thumbnailMeasuredWidth ?? imageUrlWidth(data.thumbnail));
+  if (width === 140) update.$min = { thumbnailPreviewSince: qualityCheckedAt || new Date() };
+  else if (thumbnail && imageUrlWidth(hasExpectedThumbnail ? expectedThumbnail : data.thumbnail) === 140) {
+    update.$unset = { thumbnailPreviewSince: 1 };
+  }
+
   return newPostModel.findOneAndUpdate(
     postKey,
-    { $set: fields },
+    update,
     persistenceOptions({ upsert: false }, deadline)
   );
 };
@@ -489,7 +498,12 @@ const backfillMissingPostImages = async (
         if (!measuredWidth) return;
       }
       const updated = await saveOptionalThumbnail(newPostModel, post, measuredWidth ? thumbnail : null, subreddit, "backfill", metrics, logger, redactionValues, { qualityCheckedAt: now(), measuredWidth, thumbnailCandidate, deadline });
-      if (publisherOnly && updated) metrics.updated += 1;
+      if (publisherOnly && updated) {
+        metrics.updated += 1;
+        if (!generic && (post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail)) === 140 && measuredWidth > 140) {
+          metrics.previewUpgrades = (metrics.previewUpgrades || 0) + 1;
+        }
+      }
       return;
     }
     if (thumbnail) await saveOptionalThumbnail(newPostModel, post, thumbnail, subreddit, "backfill", metrics, logger, redactionValues, { deadline });
@@ -638,6 +652,32 @@ const persistBatchImages = async (feed, dependencies, deadline) => {
   feed.job.backfillImages = await backfillMissingPostImages(feed.subreddit, { imageSourceImpl, logger, newPostModel, now, redactionValues, deadline, job: feed.job });
 };
 
+const logCoverSnapshot = async (feed, dependencies, deadline) => {
+  const { logger, now, newPostModel } = dependencies;
+  const { subreddit, job } = feed;
+  try {
+    const inventory = await coverSnapshot({ newPostModel, subreddit, now, deadline });
+    if (!inventory) return;
+    const timestamp = now().getTime();
+    const counts = { ...inventory, CoverUpgrades: job.previewUpgrades || 0, CoverRepairs: job.publisherCoversUpdated || 0 };
+    logStructured(logger, {
+      _aws: {
+        Timestamp: timestamp,
+        CloudWatchMetrics: [{
+          Namespace: IMAGE_METRIC_NAMESPACE,
+          Dimensions: [["Service", "Subreddit", "Operation"]],
+          Metrics: [...Object.keys(counts).map(Name => ({ Name, Unit: "Count" })), { Name: "CoverSnapshot", Unit: "Seconds" }],
+        }],
+      },
+      Service: "scraper", Subreddit: subreddit, Operation: "covers",
+      CoverSnapshot: Math.floor(timestamp / 1000), ...counts,
+    });
+  } catch {
+    // Missing telemetry must neither fail a refresh nor report an empty feed.
+    logStructured(logger, { eventType: "COVER_SNAPSHOT_FAILED", subreddit });
+  }
+};
+
 const repairScheduledCovers = async (feeds, dependencies, deadline) => {
   // Hourly jobs run one feed at a time. A batch keeps its shared three-lookup budget.
   const hourly = feeds.length === 1 && isHourlyFeed(feeds[0].subreddit);
@@ -667,6 +707,7 @@ const repairScheduledCovers = async (feeds, dependencies, deadline) => {
     feed.job.publisherLookups = remaining - publisherRequestBudget.remaining;
     feed.job.publisherImageChecks = remainingImageChecks - publisherRequestBudget.remainingImageChecks;
     feed.job.publisherCoversUpdated = metrics.updated || 0;
+    feed.job.previewUpgrades = metrics.previewUpgrades || 0;
     const usage = [...publishers.values()];
     feed.job.peakPublisherLookups = Math.max(0, ...usage.map(entry => entry.lookups));
     feed.job.peakPublisherImageChecks = Math.max(0, ...usage.map(entry => entry.imageChecks));
@@ -677,6 +718,7 @@ const repairScheduledCovers = async (feeds, dependencies, deadline) => {
       dependencyFailures: metrics.dependencyFailures, deferred: job.optionalImagesDeferred === true,
     });
   }
+  for (const feed of feeds) await logCoverSnapshot(feed, dependencies, deadline);
 };
 
 const scheduledReadBackoff = (error, event, context, logger) => {
