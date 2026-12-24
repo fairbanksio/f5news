@@ -73,6 +73,28 @@ const model = (posts) => ({
   },
 });
 
+const publisherEvent = (events, publisher, { preview, upgrades }) => {
+  const snapshots = events.filter(entry => entry.Operation === "publisher");
+  assert.equal(snapshots.length, 1);
+  const snapshot = snapshots[0];
+  assert.equal(snapshot.Service, "scraper");
+  assert.equal(snapshot.Subreddit, "politics");
+  assert.equal(snapshot.Publisher, publisher);
+  assert.deepEqual(snapshot.PublisherPreview, preview);
+  assert.deepEqual(snapshot.PublisherUpgrade, upgrades);
+  const covers = events.find(entry => entry.Operation === "covers");
+  assert.equal(snapshot._aws.Timestamp, covers._aws.Timestamp);
+  const metric = snapshot._aws.CloudWatchMetrics[0];
+  assert.equal(metric.Namespace, covers._aws.CloudWatchMetrics[0].Namespace);
+  assert.deepEqual(metric.Dimensions, [["Service", "Subreddit", "Operation", "Publisher"]]);
+  assert.deepEqual([...metric.Metrics].sort((a, b) => a.Name.localeCompare(b.Name)), [
+    ...(preview ? [{ Name: "PublisherPreview", Unit: "Count" }] : []),
+    ...(upgrades ? [{ Name: "PublisherUpgrade", Unit: "Count" }] : []),
+  ]);
+  assert.equal(Object.hasOwn(snapshot, "PublisherPreview"), preview !== undefined);
+  assert.equal(Object.hasOwn(snapshot, "PublisherUpgrade"), upgrades !== undefined);
+};
+
 test("small scrape fallbacks never overwrite large or unknown existing images", async () => {
   for (const thumbnail of [large, "https://cdn.example/original.jpg", "https://external-preview.redd.it/original.jpg", `${small}&width=1080`]) {
     const stored = record({ thumbnail });
@@ -291,7 +313,7 @@ test("a scheduled snapshot counts a redirect toward the three publisher requests
 test("scheduled cover repair can serve a cache hit after all three lookup slots are spent", async () => {
   const cover = "https://cdn.publisher.example/cached.jpg";
   const posts = ["first", "second", "deferred", "cached"].map((_id, index) =>
-    record({ _id, created_utc: now.getTime() / 1000 - 100 + index }));
+    record({ _id, domain: "example.org", url: `https://www.example.org/${_id}`, ups: 100, upvoteCount: 100, created_utc: now.getTime() / 1000 - 100 + index }));
   const attempts = [];
   const events = [];
   const handler = createFetchPosts({
@@ -319,6 +341,7 @@ test("scheduled cover repair can serve a cache hit after all three lookup slots 
   assert.equal(completed.publisherLookups, 3);
   assert.equal(completed.publisherCoversUpdated, 1);
   assert.equal(completed.risingNavigations, 1);
+  publisherEvent(events, "example.org", { preview: [0, 0, 0], upgrades: [0, 0, 1] });
 });
 
 test("cached covers still have a three-image measurement limit per scheduled run", async () => {
@@ -528,7 +551,7 @@ test("scheduled cover repairs compare measured width with the current preview", 
     [null, false, "image_width_unavailable"],
     [null, false, "http_status", { reason: "http_status", status: 403 }],
   ]) {
-    const stored = record({ ups: 100 });
+    const stored = record({ ups: 100, domain: "example.org", url: "https://www.example.org/story" });
     const events = [];
     let snapshots = 0;
     let checks = 0;
@@ -557,6 +580,7 @@ test("scheduled cover repairs compare measured width with the current preview", 
     assert.equal(snapshot.CoverRepairs, Number(upgraded));
     assert.equal(snapshot.CoverUpgrades, Number(upgraded));
     assert.equal(snapshot.CoverSnapshot, now.getTime() / 1000);
+    publisherEvent(events, "example.org", { preview: upgraded ? undefined : [0], upgrades: [Number(upgraded)] });
     assert.deepEqual(snapshot._aws.CloudWatchMetrics[0].Dimensions, [["Service", "Subreddit", "Operation"]]);
     assert.equal(JSON.stringify(snapshot).includes(stored.url), false);
     const rejected = events.find(({ eventType }) => eventType === "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED");
@@ -1151,7 +1175,7 @@ test("Canadian Press World shares AP's hourly lookup and image limits", async ()
 test("preview age survives repeated writes and upgrades count only after a successful save", async () => {
   for (const accept of [true, false]) {
     const since = new Date(now.getTime() - 7200000);
-    const stored = record({ ups: 100, thumbnailPreviewSince: since });
+    const stored = record({ ups: 100, domain: "example.org", url: "https://www.example.org/story", thumbnailPreviewSince: since });
     const db = model([stored]);
     const write = db.findOneAndUpdate;
     const events = [];
@@ -1179,6 +1203,7 @@ test("preview age survives repeated writes and upgrades count only after a succe
     assert.equal(stored.thumbnailPreviewSince, accept ? undefined : since);
     assert.equal(snapshot.CoverStuck, accept ? 0 : 1);
     assert.equal(snapshot.CoverUpgrades, Number(accept));
+    publisherEvent(events, "example.org", { preview: accept ? undefined : [1], upgrades: [Number(accept)] });
   }
 });
 
@@ -1194,5 +1219,5 @@ test("a failed snapshot leaves the scheduled job successful without false zero m
   await handler({ subreddit: "news", scheduled: true });
   assert.ok(events.some(entry => entry.eventType === "SCRAPER_JOB_COMPLETED" && entry.outcome === "success"));
   assert.ok(events.some(entry => entry.eventType === "COVER_SNAPSHOT_FAILED"));
-  assert.ok(!events.some(entry => entry.Operation === "covers"));
+  assert.ok(!events.some(entry => ["covers", "publisher"].includes(entry.Operation)));
 });

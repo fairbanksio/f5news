@@ -1,11 +1,23 @@
+const { getDomain } = require("tldts");
 const { hasUsableThumbnail, imageUrlWidth, isGenericCover } = require("./imageSource");
 
-const coverSnapshot = async ({ newPostModel, subreddit, now = () => new Date(), deadline }) => {
+// Each CloudWatch sample is binary. SampleCount gives the denominator and Sum the successes.
+const recordPublisherSample = (samples, url, metric, value) => {
+  if (!samples) return;
+  const host = typeof url === "string" && URL.canParse(url) ? new URL(url).hostname : "";
+  const publisher = getDomain(host) || "other";
+  if (!samples.has(publisher)) samples.set(publisher, {});
+  const values = samples.get(publisher);
+  values[metric] ||= [];
+  values[metric].push(Number(value));
+};
+
+const coverSnapshot = async ({ newPostModel, subreddit, now = () => new Date(), deadline, publisherSamples }) => {
   const currentDate = now();
   const currentSeconds = Math.floor(currentDate.getTime() / 1000);
   const hours = currentDate.getUTCHours();
   const filter = { upvoteCount: { $gt: 5 }, sub: subreddit };
-  const projection = { _id: 0, thumbnail: 1, thumbnailMeasuredWidth: 1, thumbnailPreviewSince: 1 };
+  const projection = { _id: 0, url: 1, thumbnail: 1, thumbnailMeasuredWidth: 1, thumbnailPreviewSince: 1 };
   const query = async (lookbackSeconds, sort) => {
     const remaining = deadline === undefined ? Infinity : deadline - now().getTime();
     if (remaining < 3000) return null;
@@ -32,12 +44,12 @@ const coverSnapshot = async ({ newPostModel, subreddit, now = () => new Date(), 
     const width = Number.isFinite(measuredWidth) && measuredWidth > 0 ? measuredWidth : imageUrlWidth(post.thumbnail);
     if (width !== 140) continue;
     metrics.CoverTiny += 1;
-    if (post.thumbnailPreviewSince instanceof Date && Number.isFinite(post.thumbnailPreviewSince.getTime()) &&
-        currentDate.getTime() - post.thumbnailPreviewSince.getTime() >= 60 * 60 * 1000) {
-      metrics.CoverStuck += 1;
-    }
+    const stuck = post.thumbnailPreviewSince instanceof Date &&
+      currentDate.getTime() - post.thumbnailPreviewSince.getTime() >= 60 * 60 * 1000;
+    if (stuck) metrics.CoverStuck += 1;
+    recordPublisherSample(publisherSamples, post.url, "PublisherPreview", stuck);
   }
   return metrics;
 };
 
-module.exports = { coverSnapshot };
+module.exports = { coverSnapshot, recordPublisherSample };
