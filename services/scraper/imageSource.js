@@ -1215,6 +1215,13 @@ const sectionArticlePath = host => value => {
 const nativeNewsPath = sectionArticlePath("nativenewsonline.net");
 const lawCrimePath = sectionArticlePath("lawandcrime.com");
 
+const whoWhatWhyPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "whowhatwhy.org" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/(?:[a-z0-9-]+\/){1,2}[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const pbsArticlePath = (value, section) => {
   const url = URL.parse(value);
   if (!url || !["pbs.org", "www.pbs.org"].includes(url.hostname) ||
@@ -1357,6 +1364,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
     featuredImagePath: "/lc/cnt/uploads/" },
   { url: "https://nativenewsonline.net/feed/", articlePath: nativeNewsPath, feedOnly: true,
     imageHost: "i0.wp.com", featuredImagePath: "/nativenewsonline.net/wp-content/uploads/" },
+  { url: "https://whowhatwhy.org/feed/", articlePath: whoWhatWhyPath, feedOnly: true, imageInDescription: true,
+    imageHost: "whowhatwhy.org", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://euromaidanpress.com/feed/", articlePath: euromaidanPath,
     imageHost: "euromaidanpress.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia", articlePath: value => cbcArticlePath(value, "canada/british-columbia"),
@@ -1405,6 +1414,14 @@ const publisherFeaturedImage = (content, { imageHost, featuredImagePath: path, i
   const tag = html?.match(leadingImage)?.[1];
   if (!tag) return "";
   const { src, srcset, width, class: classes } = parseAttributes(tag);
+  if (articlePath === whoWhatWhyPath) {
+    const names = classes?.split(/\s+/);
+    const image = URL.parse(src);
+    return names?.includes("webfeedsFeaturedVisual") && names.includes("wp-post-image") &&
+      /^\d+$/.test(width) && Number(width) >= 320 && image?.hostname === imageHost && isPublisherUrl(src, { httpsOnly: true }) &&
+      image.pathname.startsWith(path) && /^\d{4}\/\d{2}\/[^/]+\.(?:jpe?g|webp|png)$/i.test(image.pathname.slice(path.length))
+      ? image.href : "";
+  }
   const nativeNews = imageHost === "i0.wp.com";
   if ((wordpress || nativeNews) && !classes?.split(/\s+/).includes("wp-post-image")) return "";
   const original = nativeNews && URL.parse(src);
@@ -1449,7 +1466,7 @@ const publisherFeedImages = (xml, feed) => {
       continue;
     }
     if (featuredImagePath) {
-      if (articlePath === nativeNewsPath || articlePath === lawCrimePath) {
+      if (articlePath === nativeNewsPath || articlePath === lawCrimePath || articlePath === whoWhatWhyPath) {
         const duplicate = images.has(article);
         images.set(article, "");
         if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
@@ -1651,7 +1668,8 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
       headers: feed.redirectOnly ? {} : {
         Accept: feed.json ? "application/json" : feed.html ? "text/html" :
           url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
-        ...([HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url) ? { "User-Agent": F5_USER_AGENT } : {}),
+        ...(feed.articlePath === whoWhatWhyPath || [HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url)
+          ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
     });
