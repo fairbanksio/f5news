@@ -1093,6 +1093,7 @@ const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
 const PEOPLE_FEED = "https://feeds-api.dotdashmeredith.com/v1/rss/google/6bb3396f-8157-4dc5-8fcf-c1bd9d415be8";
 const PBS_RSS_BASE = "https://www.pbs.org/newshour/feeds/rss/";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
+const FRANCE24_AMERICAS_FEED = "https://www.france24.com/en/americas/rss";
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
 const AP_US_NEWS_FEED = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
@@ -1230,6 +1231,13 @@ const pbsArticlePath = (value, section) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const france24AmericasPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "www.france24.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
+      !/^\/en\/americas\/\d{8}-[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const hillArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || !["thehill.com", "www.thehill.com"].includes(url.hostname) ||
@@ -1347,6 +1355,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
     url: PBS_RSS_BASE + section, articlePath: value => pbsArticlePath(value, section), imageHost: "d3i6fh83elv35t.cloudfront.net",
   })),
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
+  { url: FRANCE24_AMERICAS_FEED, articlePath: france24AmericasPath, feedOnly: true,
+    imageHost: "s.france24.com", enclosurePath: "/media/display/" },
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
   { url: AP_US_NEWS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
@@ -1455,13 +1465,20 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if (feed.url === AP_SPORTS_FEED) {
+    if (feed.url === AP_SPORTS_FEED || feed.url === FRANCE24_AMERICAS_FEED) {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
+      if (feed.url === FRANCE24_AMERICAS_FEED) {
+        const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
+        if (!image || item.match(/<enclosure\b/gi)?.length !== 1 || thumbnails?.length !== 1 ||
+            parseAttributes(thumbnails[0]).url !== image ||
+            !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/w:1024\/p:16x9\/[^/]+\.(?:jpe?g|png)$/i.test(
+              new URL(image).pathname.slice(enclosurePath.length))) continue;
+      }
       if (image) images.set(article, image);
       continue;
     }
@@ -1668,7 +1685,8 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
       headers: feed.redirectOnly ? {} : {
         Accept: feed.json ? "application/json" : feed.html ? "text/html" :
           url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
-        ...(feed.articlePath === whoWhatWhyPath || [HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url)
+        ...(feed.articlePath === whoWhatWhyPath ||
+          [HILL_PARTNER_FEED, FRANCE24_AMERICAS_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url)
           ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
