@@ -51,7 +51,14 @@ const alPoliticsPath = value => {
   return url.pathname;
 };
 
-const alImageCard = ({ record, embed }, did) => {
+const timesOfIsraelPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.timesofisrael.com" || url.username || url.password ||
+      !/^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
+const singleImageCard = ({ record, embed }, did, matchesLink) => {
   if (record.embed?.$type !== "app.bsky.embed.images" || embed?.$type !== "app.bsky.embed.images#view" ||
       record.embed.images?.length !== 1 || embed.images?.length !== 1 || typeof record.text !== "string") return null;
   const image = record.embed.images[0]?.image;
@@ -65,11 +72,22 @@ const alImageCard = ({ record, embed }, did) => {
   const { uri } = links[0].features[0];
   const { byteStart, byteEnd } = links[0].index || {};
   const text = Buffer.from(record.text);
-  if (typeof uri !== "string" || !/^https:\/\/mrf\.lu\/[a-zA-Z0-9_-]+$/.test(uri) ||
-      !Number.isInteger(byteStart) || !Number.isInteger(byteEnd) || byteStart < 0 || byteEnd > text.length ||
-      text.subarray(byteStart, byteEnd).toString() !== uri) return null;
+  if (typeof uri !== "string" || !Number.isInteger(byteStart) || !Number.isInteger(byteEnd) ||
+      byteStart < 0 || byteEnd <= byteStart || byteEnd > text.length ||
+      !matchesLink(uri, text.subarray(byteStart, byteEnd).toString())) return null;
   return { uri, fullsize, text: record.text };
 };
+
+const alImageCard = (post, did) => singleImageCard(post, did, (uri, label) =>
+  /^https:\/\/mrf\.lu\/[a-zA-Z0-9_-]+$/.test(uri) && label === uri);
+
+const timesOfIsraelCard = (post, did) => singleImageCard(post, did, (uri, label) => {
+  if (!timesOfIsraelPath(uri)) return false;
+  // Bluesky shortens the displayed link but keeps the complete destination in the facet.
+  const display = uri.slice("https://".length);
+  return label === uri || label === display ||
+    (/^www\.timesofisrael\.com\/[a-z0-9-]+\.\.\.$/.test(label) && display.startsWith(label.slice(0, -3)));
+});
 
 // Bind the card and image to an original post by the publisher's verified account.
 const authorFeed = (handle, did, parseImage) => ({
@@ -100,6 +118,7 @@ const authorFeed = (handle, did, parseImage) => ({
 });
 
 const alPolitics = authorFeed("al.com", "did:plc:efaygq5wmdltls3erhg57gyp", alImageCard);
+const timesOfIsrael = authorFeed("timesofisrael.com", "did:plc:pcqzb7h2f5f3hyxvjuphjvdm", timesOfIsraelCard);
 const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersjilvtnz4lh");
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
 const bloomberg = authorFeed("bloomberg.com", "did:plc:uewxgchsjy4kmtu7dcxa77us");
@@ -227,6 +246,15 @@ const syndicatedReutersCover = async (path, title, load) => {
 };
 
 const findCover = async (articleUrl, title, load) => {
+  if (/^https?:\/\/(?:www\.)?timesofisrael\.com\//i.test(articleUrl)) {
+    // Unsupported pages and misses must not fall through to the blocked article host.
+    const israelPath = timesOfIsraelPath(articleUrl);
+    if (!israelPath) return "";
+    const cards = await load(timesOfIsrael);
+    const images = new Set(cards?.filter(card => timesOfIsraelPath(card.uri) === israelPath).map(card => card.fullsize));
+    return images.size === 1 ? [...images][0] : "";
+  }
+
   const path = washingtonPostPath(articleUrl);
   if (path) {
     const cards = await load(washingtonPost);
