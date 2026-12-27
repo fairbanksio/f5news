@@ -1304,39 +1304,48 @@ const canadianPressWorld = value => {
     url.pathname.startsWith("/world/");
 };
 
-const publisherBudgetUrl = url => {
+const newsdayWireSlug = (url, thumbnail) => isGenericCover(thumbnail, url) &&
+  /^https:\/\/www\.newsday\.com\/news\/nation\/((?:[a-z0-9]+-){3,}[a-z0-9]+)-[a-z0-9]{6}\/?(?:[?#].*)?$/.exec(url)?.[1];
+
+const publisherBudgetUrl = (url, thumbnail) => {
   if (bbcArticlePath(url)) return "https://www.bbc.com";
-  return canadianPressWorld(url) ? "https://apnews.com" : whmiFoxUrl(url) || url;
+  return canadianPressWorld(url) || newsdayWireSlug(url, thumbnail) ? "https://apnews.com" : whmiFoxUrl(url) || url;
 };
 
 // Keep the complete wire headline and publication time alongside the AP image.
-const apWireStories = xml => {
-  const stories = new Map();
+const apWireStories = (xml, stories = new Map()) => {
   const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, "");
   for (const [item] of markup.matchAll(/<item\b[^>]*>[^]*?<\/item\s*>/gi)) {
     const title = decodeHtml(item.match(/<title>([^<]+)<\/title>/i)?.[1] || "").trim();
     if (!title) continue;
-    const duplicate = stories.has(title);
-    stories.set(title, null);
+    const key = "wire:" + title;
+    const duplicate = stories.has(key);
+    stories.set(key, null);
     if (duplicate || !/<description>[^<]*\(AP\)/i.test(item) ||
         item.match(/<title>/gi)?.length !== 1 || item.match(/<pubDate>/gi)?.length !== 1 ||
         item.match(/<link>/gi)?.length !== 1 || item.match(/<media:content\b/gi)?.length !== 1) continue;
     const published = Date.parse(item.match(/<pubDate>([^<]+)<\/pubDate>/i)?.[1]);
     const images = publisherFeedImages(item, { articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com" });
-    if (Number.isFinite(published) && images.size === 1) stories.set(title, { published, image: images.values().next().value });
+    if (!Number.isFinite(published) || images.size !== 1) continue;
+    const [[article, image]] = images;
+    stories.set(key, { published, image, article });
   }
   return stories;
 };
 
-const canadianPressCover = async (data, url, load) => {
+const apWireCover = async (data, url, load, newsdaySlug) => {
   const { title, created_utc: created } = data;
   if (!isPublisherUrl(url, { httpsOnly: true }) || !Number.isFinite(created) ||
       typeof title !== "string" || title.length < 50 || title.trim().split(/\s+/).length < 8) return "";
-  const slug = URL.parse(url).pathname.match(/^\/world\/([a-z0-9-]+)\/article_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.html$/)?.[1];
-  if (!slug || slug !== title.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")) return "";
-  const stories = await load({ url: AP_INTERNATIONAL_FEED, parse: apWireStories });
-  const story = stories?.get(title);
-  if (!story) return "";
+  if (!newsdaySlug) {
+    const slug = URL.parse(url).pathname.match(/^\/world\/([a-z0-9-]+)\/article_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.html$/)?.[1];
+    if (!slug || slug !== title.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")) return "";
+  }
+  const stories = await load(newsdaySlug
+    ? { url: AP_TOP_STORIES_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com" }
+    : { url: AP_INTERNATIONAL_FEED, parse: apWireStories });
+  const story = stories?.get("wire:" + title);
+  if (!story || (newsdaySlug && story.article.replace(/-[a-f0-9]{32}$/, "") !== "/article/" + newsdaySlug)) return "";
   const age = created * 1000 - story.published;
   return age >= 0 && age <= 24 * 60 * 60 * 1000 ? story.image : "";
 };
@@ -1736,7 +1745,10 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
         feed.html ? /^text\/html(?:;|$)/i : /\b(?:rss\+xml|xml)\b/i;
       if (!response.ok || !expected.test(type)) return null;
       const body = await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES);
-      return feed.parse ? feed.parse(body) : publisherFeedImages(body, feed);
+      if (feed.parse) return feed.parse(body);
+      const images = publisherFeedImages(body, feed);
+      // A single cached Top Stories response serves AP article paths and syndicated headlines.
+      return url === AP_TOP_STORIES_FEED ? apWireStories(body, images) : images;
     } finally {
       await destroyResponseBody(response);
     }
@@ -1807,7 +1819,8 @@ const imageSource = async (data, options = {}) => {
   if (options.publisherOnly && options.takePublisherRequest) {
     const load = feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
       options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
-    if (canadianPressWorld(articleUrl)) return canadianPressCover(data, articleUrl, load);
+    const newsdaySlug = newsdayWireSlug(articleUrl, data.thumbnail);
+    if (newsdaySlug || canadianPressWorld(articleUrl)) return apWireCover(data, articleUrl, load, newsdaySlug);
     const foxUrl = whmiFoxUrl(articleUrl);
     if (foxUrl) {
       const story = await load({ url: foxUrl, html: true, parse: html => syndicatedStory(html, foxUrl, FOX_IMAGE) });

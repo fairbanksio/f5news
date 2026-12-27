@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { imageSource, publisherBudgetUrl } = require("./imageSource");
 
 const apUs = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
 const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
@@ -375,5 +375,121 @@ test("Canadian Press World rejects ambiguous, uncredited, stale and unsafe wire 
     assert.equal(await run.resolve(), "");
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [apInternational]);
+  }
+});
+
+const newsdaySlug = "harbor-bridge-freight-reopening";
+const newsdayPost = {
+  thumbnail: "https://assets.projects.newsday.com/logos/nd-fb-share-logo-600x315.jpg",
+  url: `https://www.newsday.com/news/nation/${newsdaySlug}-p12345`,
+  title: "Freight trains will return to the harbor bridge after five years of repairs",
+  created_utc: Date.parse("2026-12-23T12:00:00Z") / 1000,
+  sub: "worldnews",
+};
+const newsdayApPost = {
+  url: `https://apnews.com/article/${newsdaySlug}-0123456789abcdef0123456789abcdef`,
+  title: "Harbor bridge to reopen for freight trains after major repairs",
+  sub: "worldnews",
+};
+const newsdayImage = "https://ic-cdn.flipboard.com/apnews.com/0123456789abcdef0123456789abcdef01234567/_xlarge.png";
+const newsdayItem = item(newsdayApPost.url + "?utm_source=flipboard",
+  `<title>${newsdayPost.title}</title><pubDate>Wed, 23 Dec 2026 11:45:00 GMT</pubDate>` +
+  "<description>EXAMPLE (AP) — Officials announced the opening date.</description>" + media(newsdayImage, 1200));
+
+function newsdayRun({ body = newsdayItem, budget = 1, status = 200 } = {}) {
+  const requests = [];
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => requests.length < budget,
+    fetchImpl: async (url, request) => {
+      requests.push(url);
+      assert.equal(request.redirect, "manual");
+      if (status === 0) throw new Error("Synthetic feed failure");
+      return { ...xml(body, "http://search.yahoo.com/mrss/"), ok: status === 200, status };
+    },
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+  };
+  return { requests, resolve: (post = newsdayPost) => imageSource(post, options) };
+}
+
+test("Newsday and AP share AP Top Stories within one AP lookup in either order", async () => {
+  assert.equal(publisherBudgetUrl(newsdayPost.url, newsdayPost.thumbnail), "https://apnews.com");
+  for (const posts of [[newsdayPost, newsdayApPost], [newsdayApPost, newsdayPost]]) {
+    const run = newsdayRun();
+    for (const post of posts) {
+      assert.equal(await run.resolve({ ...post, url: post.url + "?ref=share" }), newsdayImage);
+    }
+    assert.equal(await run.resolve({ ...newsdayPost, sub: "news" }), newsdayImage);
+    assert.deepEqual(run.requests, [apTop]);
+  }
+});
+
+test("Newsday keeps article lookups for cards without the generic logo", async () => {
+  for (const thumbnail of [undefined, "https://example.org/preview.jpg?width=140"]) {
+    const run = newsdayRun();
+    assert.equal(publisherBudgetUrl(newsdayPost.url, thumbnail), newsdayPost.url);
+    assert.equal(await run.resolve({ ...newsdayPost, thumbnail }), "");
+    assert.deepEqual(run.requests, [newsdayPost.url]);
+  }
+});
+
+test("Newsday requires a valid article, long headline and post timestamp", async () => {
+  for (const changes of [
+    { url: newsdayPost.url.replace("https:", "http:") },
+    { url: newsdayPost.url.replace("/nation/", "/local/") },
+    { url: newsdayPost.url.replace("www.newsday.com", "www.newsday.com.example") },
+    { url: newsdayPost.url.replace(newsdaySlug, "harbor-bridge-freight") },
+    { url: newsdayPost.url.replace("p12345", "P12345") },
+    { url: newsdayPost.url.replace("p12345", "p123456") },
+    { title: "One two three four five six seven eight" },
+    { title: "International authorities investigate infrastructure transportation closures" },
+    { created_utc: undefined },
+  ]) {
+    const run = newsdayRun();
+    assert.equal(await run.resolve({ ...newsdayPost, ...changes }), "", JSON.stringify(changes));
+    assert.equal(run.requests.includes(apTop), false);
+  }
+});
+
+test("Newsday accepts AP wire timestamps from exactly zero through 24 hours old", async () => {
+  const run = newsdayRun();
+  const published = Date.parse("2026-12-23T11:45:00Z") / 1000;
+  for (const [seconds, expected] of [[0, newsdayImage], [86400, newsdayImage], [-1, ""], [86401, ""]]) {
+    assert.equal(await run.resolve({ ...newsdayPost, created_utc: published + seconds }), expected);
+  }
+  assert.deepEqual(run.requests, [apTop]);
+});
+
+test("Newsday rejects ambiguous or unrelated wire entries and unsafe photos", async () => {
+  for (const [scenario, body] of [
+    ["duplicate item", newsdayItem + newsdayItem],
+    ["duplicate title", newsdayItem.replace("</title>", "</title><title>Another headline</title>")],
+    ["shortened headline", newsdayItem.replace(" of repairs</title>", "</title>")],
+    ["changed headline", newsdayItem.replace("five years", "four years")],
+    ["changed slug", newsdayItem.replace(newsdaySlug, "harbor-bridge-freight-closure")],
+    ["missing AP credit", newsdayItem.replace("(AP)", "")],
+    ["invalid publication time", newsdayItem.replace("11:45:00 GMT", "unknown")],
+    ["non-AP story", newsdayItem.replace("apnews.com/article", "example.com/article")],
+    ["invalid AP id", newsdayItem.replace("0123456789abcdef0123456789abcdef", "012345")],
+    ["untrusted image path", newsdayItem.replace("/apnews.com/", "/example.com/")],
+    ["untrusted image host", newsdayItem.replace("ic-cdn.flipboard.com", "ic-cdn.flipboard.com.example")],
+    ["multiple photos", newsdayItem.replace("</item>", media(newsdayImage, 640) + "</item>")],
+  ]) {
+    const run = newsdayRun({ body });
+    assert.equal(await run.resolve(), "", scenario);
+    assert.deepEqual(run.requests, [apTop], scenario);
+  }
+});
+
+test("Newsday stops at the AP request cap and caches failed feed fetches", async () => {
+  const denied = newsdayRun({ budget: 0 });
+  assert.equal(await denied.resolve(), "");
+  assert.deepEqual(denied.requests, []);
+  for (const status of [0, 301, 403, 429, 500]) {
+    const run = newsdayRun({ status, budget: 3 });
+    assert.equal(await run.resolve(), "");
+    assert.equal(await run.resolve(newsdayApPost), "");
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [apTop]);
   }
 });
