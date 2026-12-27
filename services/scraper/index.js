@@ -451,7 +451,7 @@ const backfillMissingPostImages = async (
     const bbcAsset = bbcPath && post.thumbnailMeasuredWidth > 320 && BBC_NEWS_PHOTO.exec(post.thumbnail)?.[1];
     if (qualityCheck && ((!generic && !bbcAsset && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
-    const publisher = publisherRequestBudget?.usageFor(publisherBudgetUrl(articleUrl));
+    const publisher = publisherRequestBudget?.usageFor(publisherBudgetUrl(articleUrl, post.thumbnail));
     if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
     let deferred = false;
     const takePublisherRequest = publisherRequestBudget && (() => {
