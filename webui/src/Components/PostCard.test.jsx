@@ -6,6 +6,7 @@ import politicoCoverSrc from '../assets/politico-cover.jpg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import cspanCoverSrc from '../assets/cspan-cover.webp';
+import newsdayLogoSrc from '../assets/newsday-logo.jpg';
 import apNewsCoverSrc from '../assets/ap-news-cover.png';
 import { fireEvent, screen } from '@testing-library/react';
 import { render } from '../test-utils';
@@ -244,6 +245,7 @@ describe.each([
   ['Reuters', 'reuters.com', reutersLogoSrc],
   ['CNN', 'cnn.com', cnnLogoSrc, false],
   ['C-SPAN', 'c-span.org', cspanCoverSrc, false],
+  ['Newsday', 'newsday.com', newsdayLogoSrc, false],
 ])('%s image fallback', (label, domain, logo, isLogo = true) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
 
@@ -281,6 +283,33 @@ describe.each([
     expect(image).toHaveAttribute('src', logo);
     rerender(<PostCard post={{ ...publisherPost, thumbnail: null }} elId={0} />);
     expect(screen.getByRole('img')).toHaveAttribute('src', logo);
+  });
+});
+
+describe('Newsday cover fallback', () => {
+  const newsdayPost = { ...post, domain: 'newsday.com', url: 'https://www.newsday.com/news/nation/story-a12345' };
+  const remoteLogo = 'https://assets.projects.newsday.com/logos/nd-fb-share-logo-600x315.jpg';
+
+  test.each([
+    remoteLogo,
+    `${remoteLogo}?v=2#cover`,
+    'https://example.com/preview.jpg?width=140',
+  ])('uses the bundled Newsday image directly for %s', thumbnail => {
+    const { rerender } = render(<PostCard post={{ ...newsdayPost, thumbnail }} elId={0} />);
+    expect(screen.getByRole('img', { name: 'Newsday' })).toHaveAttribute('src', newsdayLogoSrc);
+
+    rerender(<PostCard post={newsdayPost} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', newsdayPost.thumbnail);
+  });
+
+  test('only matches the exact publisher and logo hosts', () => {
+    const otherThumbnail = remoteLogo.replace('newsday.com/', 'newsday.com.example/');
+    const { rerender } = render(<PostCard post={{ ...newsdayPost, thumbnail: otherThumbnail }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', otherThumbnail);
+
+    const otherPost = { ...newsdayPost, url: 'https://www.newsday.com.example/news/nation/story-a12345', thumbnail: null };
+    rerender(<PostCard post={otherPost} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', placeholderSrc);
   });
 });
 

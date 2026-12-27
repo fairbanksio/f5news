@@ -6,6 +6,7 @@ import reutersLogoSrc from '../assets/reuters-logo.png';
 import politicoCoverSrc from '../assets/politico-cover.jpg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
+import newsdayLogoSrc from '../assets/newsday-logo.jpg';
 import {
   Badge,
   Box,
@@ -71,6 +72,12 @@ const isTechdirtPlaceholder = thumbnail => {
     (isTechdirtHost(url.hostname) && /\/(td-rect-logo-white|techdirt-white-square|footer-logo)\.png$/.test(url.pathname));
 };
 
+const isNewsdayPlaceholder = thumbnail => {
+  const url = new URL(thumbnail);
+  return isSmallPreview(thumbnail) ||
+    (url.hostname === 'assets.projects.newsday.com' && url.pathname === '/logos/nd-fb-share-logo-600x315.jpg');
+};
+
 const getPublisherFallback = post => {
   let hostname;
   try {
@@ -88,6 +95,9 @@ const getPublisherFallback = post => {
   }
   if (hostname === 'cnn.com' || hostname.endsWith('.cnn.com')) {
     return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
+  }
+  if (hostname === 'newsday.com' || hostname === 'www.newsday.com') {
+    return { src: newsdayLogoSrc, label: 'Newsday', minArticleWidth: 321, isPlaceholder: isNewsdayPlaceholder, isLogo: false };
   }
   if (isTechdirtHost(hostname)) {
     return { src: techdirtLogoSrc, label: 'Techdirt', minArticleWidth: 321, isPlaceholder: isTechdirtPlaceholder };
