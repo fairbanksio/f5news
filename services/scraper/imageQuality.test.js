@@ -1054,6 +1054,117 @@ test("scheduled News keeps the NBC tile when a cached photo fails its fresh widt
   }
 });
 
+const bbcStoryPath = "/news/articles/c123456789abc";
+const bbcStoryUrl = `https://www.bbc.com${bbcStoryPath}`;
+const bbcCover = "https://ichef.bbci.co.uk/ace/branded_news/1200/cpsprodpb/abcd/live/01234567-89ab-11f2-a655-0123456789ab.jpg";
+const bbcArticleCover = bbcCover.replace("01234567-", "89abcdef-");
+const bbcCachedPost = (overrides = {}) => record({
+  _id: "bbc-cached", title: "Another headline for this article", sub: "news", domain: "bbc.co.uk",
+  url: `https://www.bbc.co.uk${bbcStoryPath}`, thumbnail: bbcCover,
+  thumbnailMeasuredWidth: 1200, thumbnailQualityCheckedAt: now, ...overrides,
+});
+
+async function checkBbcArticleCache(cached, width = 640, thumbnailQualityCheckedAt) {
+  const stored = record({ sub: "news", domain: "bbc.com", url: bbcStoryUrl, thumbnailQualityCheckedAt });
+  const requests = [];
+  const probes = [];
+  const events = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: { ...stored } }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored, ...cached]), now: () => now,
+    logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+    imageSourceImpl: (post, options) => imageSource(post, {
+      ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async url => {
+        requests.push(url);
+        return { ok: true, status: 200, headers: new Headers({ "content-type": "text/html" }),
+          text: async () => `<meta property="og:image" content="${bbcArticleCover}">` };
+      },
+    }),
+    fetchImageWidthImpl: async image => { probes.push(image); return width; },
+  });
+  await handler({ subreddit: "news", scheduled: true });
+  return { stored, requests, probes, job: events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED") };
+}
+
+test("scheduled BBC repair reuses an exact recent article cover and measures it again", async () => {
+  for (const source of [bbcCachedPost(), bbcCachedPost({ sub: "worldnews", domain: "bbc.com", url: bbcStoryUrl })]) {
+    const { stored, requests, probes, job } = await checkBbcArticleCache([source]);
+    assert.equal(stored.thumbnail, bbcCover);
+    assert.equal(stored.thumbnailMeasuredWidth, 640);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [bbcCover]);
+    assert.equal(job.publisherLookups, 0);
+    assert.equal(job.publisherImageChecks, 1);
+  }
+});
+
+test("scheduled BBC repair falls back to the article when cached covers are unusable or conflict", async () => {
+  const stale = new Date(now.getTime() - 25 * 3600 * 1000);
+  for (const [reason, cached] of [
+    ["stale measurement", [bbcCachedPost({ thumbnailQualityCheckedAt: stale })]],
+    ["stale post", [bbcCachedPost({ created_utc: stale.getTime() / 1000 })]],
+    ["missing measurement", [bbcCachedPost({ thumbnailMeasuredWidth: undefined })]],
+    ["different article ID", [bbcCachedPost({ url: bbcStoryUrl.replace("789abc", "789abd") })]],
+    ["untrusted article host", [bbcCachedPost({ url: bbcStoryUrl.replace("bbc.com", "bbc.com.example.org") })]],
+    ["untrusted image host", [bbcCachedPost({ thumbnail: bbcCover.replace("bbci.co.uk", "bbci.co.uk.example.org") })]],
+    ["insecure image URL", [bbcCachedPost({ thumbnail: bbcCover.replace("https:", "http:") })]],
+    ["non-photo path", [bbcCachedPost({ thumbnail: bbcCover.replace("/live/", "/static/") })]],
+    ["conflicting covers", [bbcCachedPost(), bbcCachedPost({
+      _id: "bbc-conflict", sub: "worldnews", domain: "bbc.com", url: bbcStoryUrl, thumbnail: bbcArticleCover,
+    })]],
+  ]) {
+    const { stored, requests, probes } = await checkBbcArticleCache(cached);
+    assert.deepEqual(requests, [bbcStoryUrl], reason);
+    assert.deepEqual(probes, [bbcArticleCover], reason);
+    assert.equal(stored.thumbnail, bbcArticleCover, reason);
+  }
+});
+
+test("scheduled BBC retries use the article unless another card has a newer measurement", async () => {
+  const lastCheck = new Date(now.getTime() - 2 * 3600 * 1000);
+  const previous = bbcCachedPost({ thumbnailQualityCheckedAt: lastCheck });
+  const retry = await checkBbcArticleCache([previous], 1200, lastCheck);
+  assert.deepEqual(retry.requests, [bbcStoryUrl]);
+  assert.equal(retry.stored.thumbnail, bbcArticleCover);
+  const newer = await checkBbcArticleCache([bbcCachedPost()], 1200, lastCheck);
+  assert.deepEqual(newer.requests, []);
+  assert.equal(newer.stored.thumbnail, bbcCover);
+});
+
+test("scheduled BBC repair keeps the preview when a cached cover fails its fresh width check", async () => {
+  for (const width of [null, 140]) {
+    const { stored, requests, probes } = await checkBbcArticleCache([bbcCachedPost()], width);
+    assert.equal(stored.thumbnail, small);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [bbcCover]);
+    assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  }
+});
+
+test("scheduled BBC repairs share lookup and image limits across both BBC hosts", async () => {
+  const posts = ["bbc.com", "bbc.co.uk", "bbc.co.uk"].map((domain, index) => record({
+    sub: "news", _id: String(index), domain, title: "Story " + index,
+    url: `https://www.${domain}${bbcStoryPath.slice(0, -1)}${index}`,
+  }));
+  const lookups = [];
+  const probes = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => now, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) => {
+      if (!takePublisherRequest()) return "";
+      lookups.push(post._id);
+      return bbcCover;
+    },
+    fetchImageWidthImpl: async image => { probes.push(image); return 640; },
+  });
+  await handler({ subreddit: "news", scheduled: true });
+  assert.deepEqual(lookups, ["0", "1"]);
+  assert.deepEqual(probes, [bbcCover, bbcCover]);
+  assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
+});
+
 const whmiSlug = "example-officials-review-council-funding";
 const whmiUrl = `https://www.whmi.com/news/fox/${whmiSlug}`;
 const whmiFoxUrl = `https://www.foxnews.com/us/${whmiSlug}`;
