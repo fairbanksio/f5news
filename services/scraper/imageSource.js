@@ -1391,7 +1391,15 @@ const skyNewsPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const iltaSanomatId = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.is.fi" || url.username || url.password) return "";
+  return url.pathname.match(/^\/kotimaa\/art-(\d{13})\.html$/)?.[1] || "";
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.is.fi/rss/kotimaa.xml", articlePath: iltaSanomatId, feedOnly: true,
+    imageHost: "images.sanoma-sndp.fi", enclosurePath: "/" },
   { url: "https://feeds.skynews.com/feeds/rss/world.xml", articlePath: skyNewsPath, feedOnly: true,
     imageHost: "e3.365dm.com", enclosurePath: "/" },
   { url: "https://rss.politico.com/white-house.xml", articlePath: politicoPath, imageHost: "static.politico.com", feedOnly: true },
@@ -1515,13 +1523,21 @@ const publisherFeedImages = (xml, feed) => {
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
+    if (articlePath === iltaSanomatId && item.match(/<link\b/gi)?.length !== 1) {
+      // A second link can also make an otherwise valid item ambiguous.
+      for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
+        const id = iltaSanomatId(decodeHtml(value.trim()));
+        if (id) images.set(id, "");
+      }
+      continue;
+    }
     const link = atom
       ? Array.from(item.matchAll(/<link\b[^>]*>/gi), ([tag]) => parseAttributes(tag))
         .find(({ rel, type }) => rel === "alternate" && type === "text/html")?.href
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if (articlePath === skyNewsPath || feed.url === AP_SPORTS_FEED ||
+    if (articlePath === iltaSanomatId || articlePath === skyNewsPath || feed.url === AP_SPORTS_FEED ||
         feed.url === FRANCE24_AMERICAS_FEED || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
@@ -1529,6 +1545,13 @@ const publisherFeedImages = (xml, feed) => {
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
+      if (articlePath === iltaSanomatId) {
+        const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1]?.trim();
+        const enclosures = item.match(/<enclosure\b[^>]*>/gi);
+        if (item.match(/<guid\b/gi)?.length !== 1 || guid !== "is-" + article ||
+            enclosures?.length !== 1 || parseAttributes(enclosures[0]).type !== "image/jpeg" ||
+            !/^https:\/\/images\.sanoma-sndp\.fi\/[a-f0-9]{32}\/normal\/1440\.jpg$/.test(image)) continue;
+      }
       if (articlePath === skyNewsPath) {
         const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
         const enclosures = item.match(/<enclosure\b[^>]*>/gi);
@@ -1894,7 +1917,8 @@ const imageSource = async (data, options = {}) => {
       if (!article) continue;
       // Switch sources on a later completed check without adding a request on a miss.
       const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
-      if (feed.articlePath === skyNewsPath && lastHour !== null && lastHour % 2 === 0) break;
+      if ((feed.articlePath === skyNewsPath || feed.articlePath === iltaSanomatId) &&
+          lastHour !== null && lastHour % 2 === 0) break;
       if (feed.articlePath === politicoPath) {
         const url = "https://rss.politico.com/" + politicoSection(article, data.sub, lastHour) + ".xml";
         const section = await load({ ...feed, url });
