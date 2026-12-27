@@ -29,11 +29,12 @@ test("snapshot counts current cards, measured widths, missing covers, and contin
     { thumbnail, thumbnailPreviewSince: new Date("2026-12-12T00:00:00Z") },
     { thumbnail: "default" },
     { thumbnail: "https://media.nbcnewyork.com/2026/12/Tile-NBC-New-York.png", thumbnailMeasuredWidth: 140 },
+    { thumbnail: "https://assets.projects.newsday.com/logos/nd-fb-share-logo-600x315.jpg", thumbnailMeasuredWidth: 600 },
     { thumbnail: "https://publisher.example/unknown" },
     { thumbnail },
   ]);
   assert.deepEqual(await coverSnapshot({ ...args, newPostModel }), {
-    CoverCards: 11, CoverTiny: 7, CoverStuck: 2, CoverMissing: 2,
+    CoverCards: 12, CoverTiny: 7, CoverStuck: 2, CoverMissing: 3,
   });
   assert.equal(newPostModel.calls.length, 1);
   assert.deepEqual(newPostModel.calls[0], [
