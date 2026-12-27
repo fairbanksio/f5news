@@ -20,6 +20,8 @@ const {
   GENERIC_COVERS,
   isGenericCover,
   publisherBudgetUrl,
+  bbcArticlePath,
+  bbcPhoto,
   nbcNewYorkPath,
   nbcNewYorkPhoto,
   fetchImageWidth,
@@ -375,17 +377,24 @@ const saveOptionalThumbnail = async (newPostModel, post, thumbnail, subreddit, o
   }
 };
 
-// Separate scheduled jobs may have different RSS caches. Recheck the photo before saving it.
-const recentNbcPhoto = async (newPostModel, path, subreddit, now, deadline) => {
+// Recheck a recently measured photo only when the exact story has one unambiguous image.
+const recentPublisherPhoto = async (newPostModel, { bbcPath, tileArticlePath, subreddit, lastCheck, now, deadline }) => {
   const after = now().getTime() - IMAGE_BACKFILL_LOOKBACK_SECONDS * 1000;
-  const urls = ["https://www.nbcnewyork.com", "https://nbcnewyork.com"].flatMap(origin =>
-    [origin + path, origin + path + "/"]);
+  // After a failed BBC check, try the article unless another card has a newer measurement.
+  const measuredAfter = bbcPath && lastCheck > after ? lastCheck : new Date(after);
+  const path = bbcPath || tileArticlePath;
+  const origins = bbcPath
+    ? ["https://www.bbc.com", "https://www.bbc.co.uk"]
+    : ["https://www.nbcnewyork.com", "https://nbcnewyork.com"];
+  const urls = origins.flatMap(origin => [origin + path, origin + path + "/"]);
   const rows = await newPostModel.find({
-    sub: { $ne: subreddit }, url: { $in: urls }, created_utc: { $gt: Math.floor(after / 1000) },
-    thumbnailQualityCheckedAt: { $gt: new Date(after) }, thumbnailMeasuredWidth: { $gt: 320 },
+    ...(tileArticlePath ? { sub: { $ne: subreddit } } : {}),
+    url: { $in: urls }, created_utc: { $gt: Math.floor(after / 1000) },
+    thumbnailQualityCheckedAt: { $gt: measuredAfter }, thumbnailMeasuredWidth: { $gt: 320 },
   }, { thumbnail: 1 }, persistenceOptions({ lean: true }, deadline)).limit(3);
   if (rows.length === 3) return "";
-  const photos = new Set(rows.map(row => nbcNewYorkPhoto(row.thumbnail)).filter(Boolean));
+  const photo = bbcPath ? bbcPhoto : nbcNewYorkPhoto;
+  const photos = new Set(rows.map(row => photo(row.thumbnail)).filter(Boolean));
   return photos.size === 1 ? [...photos][0] : "";
 };
 
@@ -423,6 +432,7 @@ const backfillMissingPostImages = async (
     const articleUrl = getPostUrl(post);
     const generic = publisherRequestBudget && isGenericCover(post.thumbnail, articleUrl);
     const tileArticlePath = generic && NBC_NY_TILE.test(post.thumbnail) && nbcNewYorkPath(articleUrl);
+    const bbcPath = publisherRequestBudget && bbcArticlePath(articleUrl);
     if (qualityCheck && ((!generic && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
     const publisher = publisherRequestBudget?.usageFor(publisherBudgetUrl(articleUrl));
@@ -440,11 +450,13 @@ const backfillMissingPostImages = async (
     });
     let cbcImage;
     let cachedPhoto;
-    if (tileArticlePath) {
+    if (tileArticlePath || bbcPath) {
       try {
-        cachedPhoto = await recentNbcPhoto(newPostModel, tileArticlePath, subreddit, now, deadline);
+        cachedPhoto = await recentPublisherPhoto(newPostModel, {
+          bbcPath, tileArticlePath, subreddit, lastCheck: post.thumbnailQualityCheckedAt, now, deadline,
+        });
       } catch (error) {
-        logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "nbc_photo_query", ...errorFields(error, redactionValues) });
+        logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: bbcPath ? "bbc_photo_query" : "nbc_photo_query", ...errorFields(error, redactionValues) });
       }
     }
     const source = cachedPhoto ? () => cachedPhoto : imageSourceImpl;
