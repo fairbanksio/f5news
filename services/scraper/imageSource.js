@@ -1115,7 +1115,10 @@ const SCHEDULED_PUBLISHER_FEED_TTL_MS = 30 * 60_000;
 const NYT_FALLBACK_TIMEOUT_MS = 1500;
 const CBC_FEED_TIMEOUT_MS = 2000;
 const CBC_FULL_IMAGE = /^https:\/\/i\.cbc\.ca\/ais\/(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|1\.\d{7}),\d+\/full\/max\/0\/default\.jpg\?im=Crop%2C[^&#]+$/i;
-const NYT_SECTION_FEEDS = new Map([["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"], ["movies", "Movies"], ["upshot", "Upshot"]]);
+const NYT_SECTION_FEEDS = new Map([
+  ["us", "US"], ["world", "World"], ["technology", "Technology"], ["business", "Business"],
+  ["movies", "Movies"], ["upshot", "Upshot"], ["opinion", "Opinion"],
+]);
 const publisherFeedCaches = new WeakMap();
 
 const nytArticlePath = (value) => {
@@ -1367,7 +1370,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
   ...Array.from(NYT_SECTION_FEEDS, ([section, name]) => ({
     url: `${NYT_RSS_BASE}${name}.xml`,
-    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: ["business", "world", "movies"].includes(section),
+    articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: ["business", "world", "movies", "opinion"].includes(section),
   })),
   { url: "https://theintercept.com/feed/", articlePath: interceptArticlePath, imageHost: "theintercept.com" },
   { url: LGBTQ_NATION_FEED, articlePath: lgbtqNationArticlePath, imageHost: "lgbtqnation-wp.b-cdn.net", enclosurePath: "/assets/" },
