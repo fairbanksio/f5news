@@ -1384,7 +1384,16 @@ const fiveNewsArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const skyNewsPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://news.sky.com" || url.username || url.password ||
+      !/^\/story\/[a-z0-9-]+-\d{8}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://feeds.skynews.com/feeds/rss/world.xml", articlePath: skyNewsPath, feedOnly: true,
+    imageHost: "e3.365dm.com", enclosurePath: "/" },
   { url: "https://rss.politico.com/white-house.xml", articlePath: politicoPath, imageHost: "static.politico.com", feedOnly: true },
   { url: "https://feeds.feedburner.com/fastcompany/headlines", articlePath: fastCompanyPath, imageHost: "images.fastcompany.com" },
   { url: "https://www.al.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: alNewsPath, imageHost: "www.al.com" },
@@ -1512,13 +1521,29 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if (feed.url === AP_SPORTS_FEED || feed.url === FRANCE24_AMERICAS_FEED || feed.url === PBS_RSS_BASE + "world") {
+    if (articlePath === skyNewsPath || feed.url === AP_SPORTS_FEED ||
+        feed.url === FRANCE24_AMERICAS_FEED || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
+      if (articlePath === skyNewsPath) {
+        const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
+        const enclosures = item.match(/<enclosure\b[^>]*>/gi);
+        const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
+        const media = item.match(/<media:content\b[^>]*>/gi);
+        if (item.match(/<link\b/gi)?.length !== 1 || item.match(/<guid\b/gi)?.length !== 1 ||
+            !guid || skyNewsPath(decodeHtml(guid.trim())) !== article ||
+            enclosures?.length !== 1 || thumbnails?.length !== 1 || media?.length !== 1 ||
+            !/^https:\/\/e3\.365dm\.com\/\d{2}\/\d{2}\/1920x1080\/skynews-[\w-]+_\d{7}\.jpg(?:\?\d+)?$/.test(image)) continue;
+        const thumb = parseAttributes(thumbnails[0]);
+        const content = parseAttributes(media[0]);
+        if (thumb.url !== image || thumb.width !== "1920" || thumb.height !== "1080" ||
+            content.url !== image || content.type !== "image/jpeg" ||
+            parseAttributes(enclosures[0]).type !== "image/jpeg") continue;
+      }
       if (feed.url === FRANCE24_AMERICAS_FEED) {
         const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
         if (!image || item.match(/<enclosure\b/gi)?.length !== 1 || thumbnails?.length !== 1 ||
@@ -1869,6 +1894,7 @@ const imageSource = async (data, options = {}) => {
       if (!article) continue;
       // Switch sources on a later completed check without adding a request on a miss.
       const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
+      if (feed.articlePath === skyNewsPath && lastHour !== null && lastHour % 2 === 0) break;
       if (feed.articlePath === politicoPath) {
         const url = "https://rss.politico.com/" + politicoSection(article, data.sub, lastHour) + ".xml";
         const section = await load({ ...feed, url });

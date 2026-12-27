@@ -59,6 +59,18 @@ test("Reuters checks the complete wire headline when its slug omits connectors a
   assert.deepEqual(run.requests.map(r => r.url), [social, canonical]);
 });
 
+test("Reuters verifies the same complete partner headline when its slug keeps or omits from", async () => {
+  const headline = "Example board reviews plans to borrow funds from nearby council";
+  const canonical = "https://wzuu.com/2026/12/18/example-board-reviews-plans-to-borrow-funds-from-nearby-council/";
+  for (const wireSlug of ["example-board-reviews-plans-borrow-funds-from-nearby-council", "example-board-reviews-plans-borrow-funds-nearby-council"]) {
+    const url = `https://www.reuters.com/world/example/${wireSlug}-2026-12-18/`;
+    const run = setup({ expectedPartner: canonical, body: fixture({ canonical, headline }) });
+    assert.equal(await run.resolve(url, headline), image);
+    assert.deepEqual(run.requests.map(r => r.url), [social, canonical]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 test("Reuters requires the full normalized headline and a matching dated URL slug", async () => {
   for (const [url, headline] of [
     [article.replace(slug, slug + "-other"), title],
