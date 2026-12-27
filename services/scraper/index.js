@@ -41,6 +41,7 @@ const PUBLISHER_BACKFILL_TIMEOUT_MS = 45_000;
 const PUBLISHER_BACKFILL_MIN_REMAINING_MS = 13_000;
 const IMAGE_BACKFILL_LOOKBACK_SECONDS = 8 * 60 * 60;
 const IMAGE_QUALITY_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+const POLITICS_COOLDOWN_GRACE_MS = 5_000;
 
 const persistenceOptions = (options, deadline) => {
   if (!deadline) return options;
@@ -179,13 +180,14 @@ const missingThumbnailFilter = () => ({
 const findMissingThumbnailPosts = async (
   newPostModel,
   subreddit,
-  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, useWaitOrder = false, hourly = false, limit } = {}
+  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, useWaitOrder = false, singleScheduledFeed = false, limit } = {}
 ) => {
   const currentTime = now().getTime();
   const createdAfter = Math.floor(currentTime / 1000) - lookbackSeconds;
-  // An hourly run can finish a few seconds earlier than the previous one.
-  const cutoff = currentTime - IMAGE_QUALITY_CHECK_INTERVAL_MS;
-  const checkedBefore = hourly ? Math.ceil(cutoff / 60_000) * 60_000 : cutoff;
+  // A scheduled run can reach the queue a few seconds earlier than the previous check finished.
+  let checkedBefore = currentTime - IMAGE_QUALITY_CHECK_INTERVAL_MS;
+  if (singleScheduledFeed && isHourlyFeed(subreddit)) checkedBefore = Math.ceil(checkedBefore / 60_000) * 60_000;
+  if (singleScheduledFeed && subreddit === "politics") checkedBefore += POLITICS_COOLDOWN_GRACE_MS;
   const qualityCooldown = { $or: [
     { thumbnailQualityCheckedAt: { $exists: false } },
     { thumbnailQualityCheckedAt: { $lt: new Date(checkedBefore) } },
@@ -398,7 +400,7 @@ const backfillMissingPostImages = async (
   try {
     posts = await findMissingThumbnailPosts(newPostModel, subreddit, {
       now, deadline, publisherOnly, publisherTarget, limit,
-      useWaitOrder: Boolean(publisherRequestBudget), hourly: publisherRequestBudget?.hourly,
+      useWaitOrder: Boolean(publisherRequestBudget), singleScheduledFeed: publisherRequestBudget?.singleScheduledFeed,
     });
   } catch (error) {
     logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "backfill_query", ...errorFields(error, redactionValues) });
@@ -695,11 +697,12 @@ const logCoverSnapshot = async (feed, dependencies, deadline) => {
 
 const repairScheduledCovers = async (feeds, dependencies, deadline) => {
   // Hourly jobs run one feed at a time. A batch keeps its shared three-lookup budget.
-  const hourly = feeds.length === 1 && isHourlyFeed(feeds[0].subreddit);
+  const singleScheduledFeed = feeds.length === 1;
+  const hourly = singleScheduledFeed && isHourlyFeed(feeds[0].subreddit);
   const limit = hourly ? HOURLY_PUBLISHER_LOOKUP_LIMIT : SCHEDULED_PUBLISHER_LOOKUP_LIMIT;
   const publishers = new Map();
   const publisherRequestBudget = {
-    hourly,
+    singleScheduledFeed,
     remaining: limit,
     remainingImageChecks: limit,
     usageFor(articleUrl) {
