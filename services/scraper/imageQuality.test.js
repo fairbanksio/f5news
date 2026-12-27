@@ -449,10 +449,47 @@ for (const sub of ["news", "worldnews", "politics"]) {
     current = new Date(now.getTime() + 47_000);
     await handler({ subreddit: sub, scheduled: true });
     await handler({ subreddit: sub, scheduled: true });
-    assert.deepEqual(attempts, sub === "politics" ? [] : ["0"]);
-    if (sub !== "politics") assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), current.getTime());
+    assert.deepEqual(attempts, ["0"]);
+    assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), current.getTime());
   });
 }
+
+test("scheduled Politics retries a nearly due cover once before it leaves the eight-hour window", async () => {
+  const started = new Date("2026-11-06T08:00:00.000Z");
+  let current = started;
+  const created = started.getTime() / 1000 - (7 * 3600 + 44 * 60 + 55);
+  const posts = [
+    record({ _id: "nearly-due", created_utc: created, upvoteCount: 10,
+      thumbnailQualityCheckedAt: new Date(started.getTime() - 3_600_000 + 839) }),
+    record({ _id: "too-early", created_utc: created + 1, upvoteCount: 10,
+      thumbnailQualityCheckedAt: new Date(started.getTime() - 3_600_000 + 5000) }),
+  ];
+  const attempts = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: posts[0] }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => current, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) => {
+      if (!takePublisherRequest || takePublisherRequest()) attempts.push(post._id);
+      return "";
+    },
+  });
+
+  const manual = await handler({ subreddit: "politics", publisherImageBackfill: true });
+  assert.equal(manual.candidates, 0);
+  assert.deepEqual(attempts, []);
+
+  const event = { subreddit: "politics", scheduled: true };
+  await handler(event);
+  await handler(event);
+  assert.deepEqual(attempts, ["nearly-due"]);
+  assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), started.getTime());
+  assert.equal(posts[0].thumbnail, small);
+
+  current = new Date(started.getTime() + 15 * 60 * 1000);
+  await handler(event);
+  assert.deepEqual(attempts, ["nearly-due", "too-early"]);
+  assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), started.getTime());
+});
 
 test("scheduled retries yield to ABC stories that have waited longer without a check", async () => {
   const sub = "news";
