@@ -315,6 +315,8 @@ describe('Newsday cover fallback', () => {
 
 describe('Politico cover fallback', () => {
   const politicoPost = { ...post, domain: 'politico.com', url: 'https://www.politico.com/news/story' };
+  const photo = 'https://static.politico.com/ab/cd/0123456789abcdef0123456789ab/story.jpg';
+  const centeredPositions = ['', 'center', 'center center', '50% 50%'];
 
   test.each([null, 'https://external-preview.redd.it/example.jpg?width=140'])(
     'uses the supplied graphic for a missing or small article cover: %s',
@@ -332,6 +334,31 @@ describe('Politico cover fallback', () => {
     expect(image).toHaveAttribute('src', post.thumbnail);
     fireEvent.error(image);
     expect(image).toHaveAttribute('src', politicoCoverSrc);
+  });
+
+  test('positions a portrait article cover higher and centers its fallback', () => {
+    render(<PostCard post={{ ...politicoPost, thumbnail: photo }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 800 }, naturalHeight: { value: 1200 } });
+    fireEvent.load(image);
+    expect(['center 12.5%', '50% 12.5%']).toContain(window.getComputedStyle(image).objectPosition);
+
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', politicoCoverSrc);
+    expect(centeredPositions).toContain(window.getComputedStyle(image).objectPosition);
+  });
+
+  test.each([
+    ['landscape', photo, 1200, 800],
+    ['square', photo, 800, 800],
+    ['different host', photo.replace('static.politico.com', 'static.politico.com.example'), 800, 1200],
+  ])('centers the %s article cover', (_label, thumbnail, width, height) => {
+    render(<PostCard post={{ ...politicoPost, thumbnail }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', thumbnail);
+    expect(centeredPositions).toContain(window.getComputedStyle(image).objectPosition);
   });
 });
 

@@ -1167,9 +1167,11 @@ const politicoPath = value => {
 };
 
 const politicoSection = (article, sub, lastHour) => {
-  if (sub === "politics" && /[/-](?:ai|artificial-intelligence)-/.test(article)) {
-    // Try Technology first, then rotate all three feeds within one lookup per check.
-    return ["technology", "politics-news", "white-house"][(lastHour || 0) % 3];
+  if (sub === "politics") {
+    const section = /[/-](?:ai|artificial-intelligence)-/.test(article) ? "technology" :
+      /[/-](?:trade|tariffs?)-/.test(article) ? "trade" : "";
+    // Try the topic first, then rotate feeds within one lookup per check.
+    if (section) return [section, "politics-news", "white-house"][(lastHour || 0) % 3];
   }
   if (lastHour === null || lastHour % 2 !== 1) return "white-house";
   if (sub === "worldnews") return "defense";
