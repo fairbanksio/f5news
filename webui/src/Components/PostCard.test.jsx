@@ -313,6 +313,34 @@ describe('Newsday cover fallback', () => {
   });
 });
 
+describe('Times of Israel cover framing', () => {
+  const photo = 'https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:pcqzb7h2f5f3hyxvjuphjvdm/bexample';
+
+  test('frames the photo between the headline and byline and clears the crop on fallback', () => {
+    render(<PostCard post={{ ...post, thumbnail: photo }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: 1080 }, naturalHeight: { value: 1350 } });
+    fireEvent.load(image);
+    expect(window.getComputedStyle(image).objectPosition).toMatch(/ 61%$/);
+    expect(window.getComputedStyle(image).transform).toBe('translateX(-50%)');
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', placeholderSrc);
+    expect(window.getComputedStyle(image).transform).not.toBe('translateX(-50%)');
+  });
+
+  test.each([
+    [photo, 1200, 800],
+    [photo, 900, 1200],
+    [photo.replace('pcqzb7h2f5f3hyxvjuphjvdm', 'anotherpublisher'), 1080, 1350],
+  ])('leaves other images centered for %s at %i by %i', (thumbnail, width, height) => {
+    render(<PostCard post={{ ...post, thumbnail }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+    expect(['', 'center', 'center center', '50% 50%']).toContain(window.getComputedStyle(image).objectPosition);
+  });
+});
+
 describe('Politico cover fallback', () => {
   const politicoPost = { ...post, domain: 'politico.com', url: 'https://www.politico.com/news/story' };
   const photo = 'https://static.politico.com/ab/cd/0123456789abcdef0123456789ab/story.jpg';
