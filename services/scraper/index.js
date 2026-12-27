@@ -44,6 +44,7 @@ const PUBLISHER_BACKFILL_MIN_REMAINING_MS = 13_000;
 const IMAGE_BACKFILL_LOOKBACK_SECONDS = 8 * 60 * 60;
 const IMAGE_QUALITY_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const POLITICS_COOLDOWN_GRACE_MS = 5_000;
+const BBC_NEWS_PHOTO = /^https:\/\/ichef\.bbci\.co\.uk\/news\/\d+\/branded_news\/([a-f0-9]+\/live\/[a-f0-9-]+\.jpg)$/;
 
 const persistenceOptions = (options, deadline) => {
   if (!deadline) return options;
@@ -202,6 +203,10 @@ const findMissingThumbnailPosts = async (
     url: { $exists: true, $ne: "" },
     $or: [
       ...missingThumbnailFilter().$or,
+      ...(publisherOnly && singleScheduledFeed ? [{
+        url: { $regex: "^https://www\\.bbc\\.(?:com|co\\.uk)/news/articles/[a-z0-9]{13}/?(?:[?#].*)?$" },
+        thumbnail: { $regex: BBC_NEWS_PHOTO.source }, thumbnailMeasuredWidth: { $gt: 320 },
+      }] : []),
       ...(publisherOnly && useWaitOrder ? GENERIC_COVERS.map(({ article, image }) => ({
         thumbnail: { $regex: image.source, $options: "i" },
         url: { $regex: article.source, $options: article.flags },
@@ -229,12 +234,14 @@ const findMissingThumbnailPosts = async (
     return newPostModel.aggregate([
       { $match: filter },
       { $set: {
+        // Spend spare checks on wider BBC photos only after missing and low-quality covers.
+        bbcUpgrade: { $regexMatch: { input: { $ifNull: ["$thumbnail", ""] }, regex: BBC_NEWS_PHOTO.source } },
         inFeedWindow: { $and: [{ $gt: ["$created_utc", feedCutoff] }, { $gt: ["$upvoteCount", 5] }] },
         coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
       } },
-      { $sort: { inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } },
+      { $sort: { bbcUpgrade: 1, inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } },
       { $limit: limit },
-      { $unset: ["inFeedWindow", "coverWaitSince"] },
+      { $unset: ["bbcUpgrade", "inFeedWindow", "coverWaitSince"] },
     ]).option(persistenceOptions({}, deadline));
   }
 
@@ -256,6 +263,10 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
   const fields = {};
   if (qualityCheckedAt) {
     postKey.thumbnail = data.thumbnail === undefined ? { $exists: false } : data.thumbnail;
+    if (data.thumbnailMeasuredWidth > 320 && BBC_NEWS_PHOTO.test(data.thumbnail)) {
+      postKey.url = data.url;
+      postKey.thumbnailMeasuredWidth = data.thumbnailMeasuredWidth;
+    }
     fields.thumbnailQualityCheckedAt = qualityCheckedAt;
     if (thumbnailCandidate || data.thumbnailCandidate) fields.thumbnailCandidate = thumbnailCandidate || null;
   }
@@ -378,10 +389,11 @@ const saveOptionalThumbnail = async (newPostModel, post, thumbnail, subreddit, o
 };
 
 // Recheck a recently measured photo only when the exact story has one unambiguous image.
-const recentPublisherPhoto = async (newPostModel, { bbcPath, tileArticlePath, subreddit, lastCheck, now, deadline }) => {
+const recentPublisherPhoto = async (newPostModel, { bbcPath, tileArticlePath, subreddit, post, bbcAsset, now, deadline }) => {
   const after = now().getTime() - IMAGE_BACKFILL_LOOKBACK_SECONDS * 1000;
   // After a failed BBC check, try the article unless another card has a newer measurement.
-  const measuredAfter = bbcPath && lastCheck > after ? lastCheck : new Date(after);
+  const lastCheck = post.thumbnailQualityCheckedAt;
+  const measuredAfter = bbcPath && !bbcAsset && lastCheck > after ? lastCheck : new Date(after);
   const path = bbcPath || tileArticlePath;
   const origins = bbcPath
     ? ["https://www.bbc.com", "https://www.bbc.co.uk"]
@@ -390,12 +402,15 @@ const recentPublisherPhoto = async (newPostModel, { bbcPath, tileArticlePath, su
   const rows = await newPostModel.find({
     ...(tileArticlePath ? { sub: { $ne: subreddit } } : {}),
     url: { $in: urls }, created_utc: { $gt: Math.floor(after / 1000) },
-    thumbnailQualityCheckedAt: { $gt: measuredAfter }, thumbnailMeasuredWidth: { $gt: 320 },
+    thumbnailQualityCheckedAt: { $gt: measuredAfter },
+    thumbnailMeasuredWidth: { $gt: bbcAsset ? post.thumbnailMeasuredWidth : 320 },
   }, { thumbnail: 1 }, persistenceOptions({ lean: true }, deadline)).limit(3);
   if (rows.length === 3) return "";
   const photo = bbcPath ? bbcPhoto : nbcNewYorkPhoto;
   const photos = new Set(rows.map(row => photo(row.thumbnail)).filter(Boolean));
-  return photos.size === 1 ? [...photos][0] : "";
+  if (photos.size !== 1) return "";
+  const [candidate] = photos;
+  return !bbcAsset || candidate.endsWith("/" + bbcAsset) ? candidate : "";
 };
 
 const backfillMissingPostImages = async (
@@ -433,7 +448,8 @@ const backfillMissingPostImages = async (
     const generic = publisherRequestBudget && isGenericCover(post.thumbnail, articleUrl);
     const tileArticlePath = generic && NBC_NY_TILE.test(post.thumbnail) && nbcNewYorkPath(articleUrl);
     const bbcPath = publisherRequestBudget && bbcArticlePath(articleUrl);
-    if (qualityCheck && ((!generic && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
+    const bbcAsset = bbcPath && post.thumbnailMeasuredWidth > 320 && BBC_NEWS_PHOTO.exec(post.thumbnail)?.[1];
+    if (qualityCheck && ((!generic && !bbcAsset && !isSmallRedditThumbnail(post.thumbnail)) || !isExternalLinkPost(post))) return;
     if (publisherTarget) metrics.attempts += 1;
     const publisher = publisherRequestBudget?.usageFor(publisherBudgetUrl(articleUrl));
     if (publisher && publisher.imageChecks >= publisherRequestBudget.perPublisher) return;
@@ -453,12 +469,13 @@ const backfillMissingPostImages = async (
     if (tileArticlePath || bbcPath) {
       try {
         cachedPhoto = await recentPublisherPhoto(newPostModel, {
-          bbcPath, tileArticlePath, subreddit, lastCheck: post.thumbnailQualityCheckedAt, now, deadline,
+          bbcPath, tileArticlePath, subreddit, post, bbcAsset, now, deadline,
         });
       } catch (error) {
         logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: bbcPath ? "bbc_photo_query" : "nbc_photo_query", ...errorFields(error, redactionValues) });
       }
     }
+    if (bbcAsset && !cachedPhoto) return;
     const source = cachedPhoto ? () => cachedPhoto : imageSourceImpl;
     const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, source, logger, redactionValues, {
       deadline, job, publisherOnly, takePublisherRequest, onCbcImage: (url, source) => { cbcImage = { url, source }; },

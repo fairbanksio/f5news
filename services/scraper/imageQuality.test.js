@@ -35,16 +35,20 @@ const model = (posts) => ({
   aggregate(pipeline) {
     const [match, fields, order, limit, unset] = pipeline;
     const cutoff = fields.$set.inFeedWindow.$and[0].$gt[1];
+    const upgradePattern = fields.$set.bbcUpgrade.$regexMatch.regex;
+    const upgrade = post => Number(new RegExp(upgradePattern).test(post.thumbnail || ""));
     assert.deepEqual(fields.$set, {
+      bbcUpgrade: { $regexMatch: { input: { $ifNull: ["$thumbnail", ""] }, regex: upgradePattern } },
       inFeedWindow: { $and: [{ $gt: ["$created_utc", cutoff] }, { $gt: ["$upvoteCount", 5] }] },
       coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
     });
-    assert.deepEqual(order, { $sort: { inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } });
-    assert.deepEqual(unset, { $unset: ["inFeedWindow", "coverWaitSince"] });
+    assert.deepEqual(order, { $sort: { bbcUpgrade: 1, inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } });
+    assert.deepEqual(unset, { $unset: ["bbcUpgrade", "inFeedWindow", "coverWaitSince"] });
     const priority = post => Number(post.created_utc > cutoff && post.upvoteCount > 5);
     const waitSince = (post) => post.thumbnailQualityCheckedAt?.getTime() ?? post.created_utc * 1000;
     const selected = posts.filter((post) => matches(post, match.$match))
-      .sort((a, b) => priority(b) - priority(a) || waitSince(a) - waitSince(b) || a.created_utc - b.created_utc || String(a._id).localeCompare(String(b._id)))
+      .sort((a, b) => upgrade(a) - upgrade(b) || priority(b) - priority(a) || waitSince(a) - waitSince(b) ||
+        a.created_utc - b.created_utc || String(a._id).localeCompare(String(b._id)))
       .slice(0, limit.$limit);
     return {
       option({ maxTimeMS, timeoutMS }) {
@@ -1064,14 +1068,14 @@ const bbcCachedPost = (overrides = {}) => record({
   thumbnailMeasuredWidth: 1200, thumbnailQualityCheckedAt: now, ...overrides,
 });
 
-async function checkBbcArticleCache(cached, width = 640, thumbnailQualityCheckedAt) {
-  const stored = record({ sub: "news", domain: "bbc.com", url: bbcStoryUrl, thumbnailQualityCheckedAt });
+async function checkBbcArticleCache(cached, width = 640, thumbnailQualityCheckedAt, overrides = {}, otherPosts = []) {
+  const stored = record({ sub: "news", domain: "bbc.com", url: bbcStoryUrl, thumbnailQualityCheckedAt, ...overrides });
   const requests = [];
   const probes = [];
   const events = [];
   const handler = createFetchPosts({
     scrapePostsImpl: async () => Object.assign([{ data: { ...stored } }], { risingNavigations: 1 }),
-    mongooseClient: { connect: async () => {} }, newPostModel: model([stored, ...cached]), now: () => now,
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored, ...cached, ...otherPosts]), now: () => now,
     logger: { ...logger, log: line => events.push(JSON.parse(line)) },
     imageSourceImpl: (post, options) => imageSource(post, {
       ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
@@ -1081,7 +1085,10 @@ async function checkBbcArticleCache(cached, width = 640, thumbnailQualityChecked
           text: async () => `<meta property="og:image" content="${bbcArticleCover}">` };
       },
     }),
-    fetchImageWidthImpl: async image => { probes.push(image); return width; },
+    fetchImageWidthImpl: async image => {
+      probes.push(image);
+      return typeof width === "function" ? width(stored) : width;
+    },
   });
   await handler({ subreddit: "news", scheduled: true });
   return { stored, requests, probes, job: events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED") };
@@ -1140,6 +1147,97 @@ test("scheduled BBC repair keeps the preview when a cached cover fails its fresh
     assert.deepEqual(probes, [bbcCover]);
     assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
   }
+});
+
+const bbcLegacyCover = "https://ichef.bbci.co.uk/news/1024/branded_news/abcd/live/01234567-89ab-11f2-a655-0123456789ab.jpg";
+const legacyLastCheck = new Date(now.getTime() - 2 * 3600 * 1000);
+const legacyBbcCover = { thumbnail: bbcLegacyCover, thumbnailMeasuredWidth: 1024 };
+
+test("scheduled BBC legacy upgrades remeasure the same cached photo across BBC article hosts", async () => {
+  const cached = bbcCachedPost({ thumbnailQualityCheckedAt: new Date(legacyLastCheck.getTime() - 1000) });
+  const { stored, requests, probes, job } = await checkBbcArticleCache([cached], 1100, legacyLastCheck, legacyBbcCover);
+  assert.equal(stored.thumbnail, bbcCover);
+  assert.equal(stored.thumbnailMeasuredWidth, 1100);
+  assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  assert.deepEqual(requests, []);
+  assert.deepEqual(probes, [bbcCover]);
+  assert.equal(job.publisherLookups, 0);
+  assert.equal(job.publisherImageChecks, 1);
+  assert.equal(job.publisherCoversUpdated, 1);
+});
+
+test("scheduled BBC legacy upgrades skip unconfirmed matches without fetching the article", async () => {
+  const stale = new Date(now.getTime() - 25 * 3600 * 1000);
+  for (const [reason, cached] of [
+    ["different filename", [bbcCachedPost({ thumbnail: bbcArticleCover })]],
+    ["different shard", [bbcCachedPost({ thumbnail: bbcCover.replace("/abcd/", "/dcba/") })]],
+    ["different article", [bbcCachedPost({ url: bbcStoryUrl.replace("789abc", "789abd") })]],
+    ["stale measurement", [bbcCachedPost({ thumbnailQualityCheckedAt: stale })]],
+    ["stale post", [bbcCachedPost({ created_utc: stale.getTime() / 1000 })]],
+    ["missing measurement", [bbcCachedPost({ thumbnailMeasuredWidth: undefined })]],
+    ["no wider measurement", [bbcCachedPost({ thumbnailMeasuredWidth: 1024 })]],
+    ["no cached cover", []],
+  ]) {
+    const { stored, requests, probes, job } = await checkBbcArticleCache(cached, 1200, legacyLastCheck, legacyBbcCover);
+    assert.equal(stored.thumbnail, bbcLegacyCover, reason);
+    assert.equal(stored.thumbnailMeasuredWidth, 1024, reason);
+    assert.deepEqual(requests, [], reason);
+    assert.deepEqual(probes, [], reason);
+    assert.equal(job.publisherImageChecks, 0, reason);
+  }
+});
+
+test("scheduled BBC upgrades skip stories that change during the width check", async () => {
+  const changeStory = post => {
+    post.url = bbcStoryUrl.replace("789abc", "789abd");
+    return 1200;
+  };
+  const { stored, job, probes } = await checkBbcArticleCache([bbcCachedPost()], changeStory, legacyLastCheck, legacyBbcCover);
+  assert.deepEqual(probes, [bbcCover]);
+  assert.equal(stored.thumbnail, bbcLegacyCover);
+  assert.equal(stored.thumbnailMeasuredWidth, 1024);
+  assert.equal(job.publisherCoversUpdated, 0);
+});
+
+test("scheduled BBC legacy upgrades respect the cooldown", async () => {
+  const recentCheck = new Date(now.getTime() - 30 * 60 * 1000);
+  const { stored, requests, probes } = await checkBbcArticleCache([bbcCachedPost()], 1200, recentCheck, legacyBbcCover);
+  assert.equal(stored.thumbnail, bbcLegacyCover);
+  assert.equal(stored.thumbnailQualityCheckedAt.getTime(), recentCheck.getTime());
+  assert.deepEqual(requests, []);
+  assert.deepEqual(probes, []);
+});
+
+test("scheduled BBC legacy upgrades preserve the cover when remeasurement finds no improvement", async () => {
+  for (const width of [1024, null]) {
+    const { stored, requests, probes, job } = await checkBbcArticleCache([bbcCachedPost()], width, legacyLastCheck, legacyBbcCover);
+    assert.equal(stored.thumbnail, bbcLegacyCover);
+    assert.equal(stored.thumbnailMeasuredWidth, 1024);
+    assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [bbcCover]);
+    assert.equal(job.publisherImageChecks, 1);
+    assert.equal(job.publisherCoversUpdated, 0);
+  }
+});
+
+test("scheduled BBC preview repairs get the image budget before legacy cover upgrades", async () => {
+  const previews = ["bbc.com", "bbc.co.uk"].map((domain, index) => record({
+    sub: "news", _id: `bbc-preview-${index}`, title: `BBC preview ${index}`, domain,
+    url: `https://www.${domain}${bbcStoryPath.slice(0, -1)}${index}`,
+    thumbnailQualityCheckedAt: new Date(now.getTime() - 90 * 60 * 1000),
+  }));
+  const { stored, requests, probes, job } = await checkBbcArticleCache(
+    [bbcCachedPost()], 1200, legacyLastCheck, legacyBbcCover, previews
+  );
+  assert.ok(previews.every(post => post.thumbnail === bbcArticleCover));
+  assert.equal(stored.thumbnail, bbcLegacyCover);
+  assert.equal(stored.thumbnailQualityCheckedAt.getTime(), legacyLastCheck.getTime());
+  assert.deepEqual(requests, previews.map(post => post.url));
+  assert.deepEqual(probes, [bbcArticleCover, bbcArticleCover]);
+  assert.equal(job.publisherLookups, 2);
+  assert.equal(job.publisherImageChecks, 2);
+  assert.equal(job.publisherCoversUpdated, 2);
 });
 
 test("scheduled BBC repairs share lookup and image limits across both BBC hosts", async () => {
