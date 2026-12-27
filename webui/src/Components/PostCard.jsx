@@ -115,6 +115,7 @@ const PostThumbnail = ({ post, height }) => {
   const candidate = getCbcThumbnailCandidate(post, thumbnail);
   const sources = [...new Set([candidate, articleSource, publisherFallback?.src, placeholderSrc].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
+  const [portraitSource, setPortraitSource] = useState(null);
   const source = sources[sourceIndex];
   const isPublisherFallback = source === publisherFallback?.src;
   const isLogo = isPublisherFallback && publisherFallback.isLogo !== false;
@@ -128,13 +129,18 @@ const PostThumbnail = ({ post, height }) => {
       w='100%'
       h={height}
       objectFit={isLogo ? 'contain' : 'cover'}
+      objectPosition={source === portraitSource ? 'center 12.5%' : 'center'}
       bg={isLogo ? '#fff' : undefined}
       p={isLogo ? 6 : 0}
       position='relative'
       onLoad={event => {
-        if (!isPublisherFallback && source !== placeholderSrc &&
-            (event.currentTarget.naturalWidth < minArticleWidth || event.currentTarget.naturalHeight < 64)) {
+        if (isPublisherFallback || source === placeholderSrc) return;
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        if (naturalWidth < minArticleWidth || naturalHeight < 64) {
           advanceSource();
+        } else if (naturalHeight > naturalWidth && source.startsWith('https://static.politico.com/')) {
+          // Keep faces near the top of a portrait visible in the wide card.
+          setPortraitSource(source);
         }
       }}
       onError={advanceSource}
