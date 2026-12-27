@@ -199,7 +199,9 @@ const syndicatedReutersCover = async (path, title, load) => {
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
   const compact = compactSlug(words);
-  if (![full, compact].some(value => value === slug || (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug))) {
+  const matchesSlug = [full, compact].some(value => value === slug ||
+    (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug));
+  if (!matchesSlug && compactSlug(words.filter(word => word !== "from")) !== slug) {
     return updatedReutersCover(slug, date, text, words, load);
   }
 
