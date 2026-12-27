@@ -67,6 +67,26 @@ test("PBS Nation and Politics cache their own feeds and match only the exact art
   assert.equal(remaining, 0);
 });
 
+test("PBS World shares one lookup and skips unmatched or ambiguous stories", async () => {
+  const world = article.replace("/politics/", "/world/");
+  const duplicate = world + "-duplicate";
+  const requests = [];
+  let charges = 0;
+  const options = {
+    ...optionsFor(async url => {
+      requests.push(url);
+      return response(item(world) + item(duplicate) + item(duplicate) + item(article));
+    }),
+    takePublisherRequest: () => ++charges === 1,
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+  };
+  assert.equal(await imageSource({ url: world + "?ref=share" }, options), image);
+  assert.equal(await imageSource({ url: world + "-update" }, options), "");
+  assert.equal(await imageSource({ url: duplicate }, options), "");
+  assert.deepEqual(requests, ["https://www.pbs.org/newshour/feeds/rss/world"]);
+  assert.equal(charges, 1);
+});
+
 test("an exhausted publisher budget leaves PBS available for a later run", async () => {
   let requests = 0;
   const options = optionsFor(async url => {
