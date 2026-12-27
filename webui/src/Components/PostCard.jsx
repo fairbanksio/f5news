@@ -117,6 +117,8 @@ const PostThumbnail = ({ post, height }) => {
   const [sourceIndex, setSourceIndex] = useState(0);
   const [portraitSource, setPortraitSource] = useState(null);
   const source = sources[sourceIndex];
+  const isTimesPhoto = source.startsWith('https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:pcqzb7h2f5f3hyxvjuphjvdm/');
+  const cropTimesPhoto = isTimesPhoto && source === portraitSource;
   const isPublisherFallback = source === publisherFallback?.src;
   const isLogo = isPublisherFallback && publisherFallback.isLogo !== false;
   const minArticleWidth = source === candidate ? 321 : publisherFallback?.minArticleWidth ?? 128;
@@ -129,7 +131,11 @@ const PostThumbnail = ({ post, height }) => {
       w='100%'
       h={height}
       objectFit={isLogo ? 'contain' : 'cover'}
-      objectPosition={source === portraitSource ? 'center 12.5%' : 'center'}
+      objectPosition={cropTimesPhoto ? 'center 61%' : source === portraitSource ? 'center 12.5%' : 'center'}
+      // Keep the photo between the printed headline and byline visible on narrow cards too.
+      minW={cropTimesPhoto ? `calc(${height} * 1.85)` : undefined}
+      left={cropTimesPhoto ? '50%' : undefined}
+      transform={cropTimesPhoto ? 'translateX(-50%)' : undefined}
       bg={isLogo ? '#fff' : undefined}
       p={isLogo ? 6 : 0}
       position='relative'
@@ -138,8 +144,8 @@ const PostThumbnail = ({ post, height }) => {
         const { naturalWidth, naturalHeight } = event.currentTarget;
         if (naturalWidth < minArticleWidth || naturalHeight < 64) {
           advanceSource();
-        } else if (naturalHeight > naturalWidth && source.startsWith('https://static.politico.com/')) {
-          // Keep faces near the top of a portrait visible in the wide card.
+        } else if ((isTimesPhoto && naturalWidth * 5 === naturalHeight * 4) ||
+                   (naturalHeight > naturalWidth && source.startsWith('https://static.politico.com/'))) {
           setPortraitSource(source);
         }
       }}
