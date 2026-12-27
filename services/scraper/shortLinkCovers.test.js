@@ -7,6 +7,8 @@ const title = "Example officials review funding after public council vote";
 for (const { name, article, handle, shortHost, did, sub } of [
   { name: "USA Today", article: "https://www.usatoday.com/story/news/politics/2026/12/21/example-officials-review-council-funding/12345678901/",
     handle: "usatoday.com", shortHost: "bit.ly", did: "did:plc:2h5oj7dfciesiknuazc3s3mo", sub: "politics" },
+  { name: "Miami Herald", article: "https://www.miamiherald.com/news/nation-world/world/americas/cuba/article123456789.html",
+    handle: "miamiherald.com", shortHost: "bit.ly", did: "did:plc:7blh5fitc6pgieykmlugwtxo", sub: "politics" },
   { name: "Financial Times", article: "https://www.ft.com/content/12345678-abcd-1234-abcd-123456789abc",
     handle: "financialtimes.com", shortHost: "ft.trib.al", did: "did:plc:5u54z2qgkq43dh2nzwzdbbhb", sub: "politics" },
   { name: "Bloomberg", article: "https://www.bloomberg.com/news/articles/2026-12-22/example-officials-review-council-funding",
@@ -129,8 +131,10 @@ for (const { name, article, handle, shortHost, did, sub } of [
         assert.equal(run.articles, 0);
       }
     });
+  }
 
-    test("Bloomberg rejects a thumbnail reused for a different official story before checking links", async () => {
+  if (name === "Bloomberg" || name === "Miami Herald") {
+    test(`${name} rejects a thumbnail reused for a different official story before checking links`, async () => {
       const other = withTitle("Example lawmakers approve a separate regional transport proposal");
       other.post.uri = `at://${did}/app.bsky.feed.post/other`;
       other.post.record.text = "A separate transport proposal.";
