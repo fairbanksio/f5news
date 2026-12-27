@@ -1166,6 +1166,16 @@ const politicoPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const politicoSection = (article, sub, lastHour) => {
+  if (sub === "politics" && /[/-](?:ai|artificial-intelligence)-/.test(article)) {
+    // Try Technology first, then rotate all three feeds within one lookup per check.
+    return ["technology", "politics-news", "white-house"][(lastHour || 0) % 3];
+  }
+  if (lastHour === null || lastHour % 2 !== 1) return "white-house";
+  if (sub === "worldnews") return "defense";
+  return sub === "politics" ? "politics-news" : "white-house";
+};
+
 const fastCompanyPath = value => {
   const url = URL.parse(value);
   if (url?.hostname !== "www.fastcompany.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
@@ -1185,6 +1195,18 @@ const siLivePath = value => {
   if (url?.hostname !== "www.silive.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
       !/^\/[a-z0-9-]+\/\d{4}\/\d{2}\/[a-z0-9-]+\.html$/.test(url.pathname)) return "";
   return url.pathname;
+};
+
+const bbcArticlePath = value => {
+  const url = URL.parse(value);
+  if (!["https://www.bbc.com", "https://www.bbc.co.uk"].includes(url?.origin) || url.username || url.password ||
+      !/^\/news\/articles\/[a-z0-9]{13}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
+const bbcPhoto = value => {
+  const pattern = /^https:\/\/ichef\.bbci\.co\.uk\/ace\/branded_news\/\d+\/cpsprodpb\/[a-f0-9]+\/live\/[a-f0-9-]+\.jpg$/;
+  return pattern.test(value) ? value : "";
 };
 
 const nbcNewYorkPath = value => {
@@ -1282,7 +1304,10 @@ const canadianPressWorld = value => {
     url.pathname.startsWith("/world/");
 };
 
-const publisherBudgetUrl = url => canadianPressWorld(url) ? "https://apnews.com" : whmiFoxUrl(url) || url;
+const publisherBudgetUrl = url => {
+  if (bbcArticlePath(url)) return "https://www.bbc.com";
+  return canadianPressWorld(url) ? "https://apnews.com" : whmiFoxUrl(url) || url;
+};
 
 // Keep the complete wire headline and publication time alongside the AP image.
 const apWireStories = xml => {
@@ -1829,8 +1854,8 @@ const imageSource = async (data, options = {}) => {
       if (!article) continue;
       // Switch sources on a later completed check without adding a request on a miss.
       const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
-      if (feed.articlePath === politicoPath && lastHour !== null && lastHour % 2 === 1 && ["politics", "worldnews"].includes(data.sub)) {
-        const url = data.sub === "worldnews" ? "https://rss.politico.com/defense.xml" : "https://rss.politico.com/politics-news.xml";
+      if (feed.articlePath === politicoPath) {
+        const url = "https://rss.politico.com/" + politicoSection(article, data.sub, lastHour) + ".xml";
         const section = await load({ ...feed, url });
         return section?.get(article) || "";
       }
@@ -1900,6 +1925,8 @@ module.exports = {
   GENERIC_COVERS,
   isGenericCover,
   publisherBudgetUrl,
+  bbcArticlePath,
+  bbcPhoto,
   nbcNewYorkPath,
   nbcNewYorkPhoto,
   fetchImageWidth,
