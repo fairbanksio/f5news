@@ -37,6 +37,13 @@ const usaTodayPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const miamiHeraldPath = value => {
+  const url = URL.parse(value);
+  if (!url || url.origin !== "https://www.miamiherald.com" || url.username || url.password ||
+      !/^\/news\/(?:[a-z0-9-]+\/)*article\d+\.html$/.test(url.pathname)) return "";
+  return url.pathname;
+};
+
 const alPoliticsPath = value => {
   const url = URL.parse(value);
   if (!url || !["https://www.al.com", "https://al.com"].includes(url.origin) || url.username || url.password || url.hash ||
@@ -96,12 +103,14 @@ const alPolitics = authorFeed("al.com", "did:plc:efaygq5wmdltls3erhg57gyp", alIm
 const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersjilvtnz4lh");
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
 const bloomberg = authorFeed("bloomberg.com", "did:plc:uewxgchsjy4kmtu7dcxa77us");
+const miamiHerald = authorFeed("miamiherald.com", "did:plc:7blh5fitc6pgieykmlugwtxo");
 
 const associatedPress = authorFeed("apnews.com", "did:plc:a67zdrt4nl2tv2qojpngogbq");
 const bitly = /^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/;
 const shortLinkFeeds = [
   { articlePath: bloombergPath, feed: bloomberg, shortLink: /^https:\/\/bloom\.bg\/[a-zA-Z0-9]+$/ },
   { articlePath: usaTodayPath, feed: authorFeed("usatoday.com", "did:plc:2h5oj7dfciesiknuazc3s3mo"), shortLink: bitly },
+  { articlePath: miamiHeraldPath, feed: miamiHerald, shortLink: bitly },
   { articlePath: financialTimesPath, feed: financialTimes, shortLink: /^https:\/\/ft\.trib\.al\/[a-zA-Z0-9]+$/ },
   { articlePath: reutersPath, feed: authorFeed("reuters.com", "did:plc:jbvnehrrdqoulco4rf5gxg5r"), shortLink: /^https:\/\/reut\.rs\/[a-zA-Z0-9]+$/ },
 ];
@@ -258,7 +267,8 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
   if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
   if (matches?.length !== 1) return "";
   const { uri, thumb } = matches[0].card;
-  if ((feed === bloomberg || feed === associatedPress) && cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
+  if ([bloomberg, associatedPress, miamiHerald].includes(feed) &&
+      cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
   const destination = await load({ url: uri, redirectOnly: true });
   return articlePath(destination) === article && !URL.parse(destination).hash ? thumb : "";
 };
