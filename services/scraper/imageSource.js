@@ -1168,8 +1168,11 @@ const politicoPath = value => {
 
 const politicoSection = (article, sub, lastHour) => {
   if (sub === "politics") {
-    const section = /[/-](?:ai|artificial-intelligence)-/.test(article) ? "technology" :
-      /[/-](?:trade|tariffs?)-/.test(article) ? "trade" : "";
+    let section;
+    if (/[/-](?:ai|artificial-intelligence)-/.test(article)) section = "technology";
+    else if (/[/-](?:trade|tariffs?)-/.test(article)) section = "trade";
+    else if (!/[/-]white-house-/.test(article) &&
+        /[/-](?:congress|senate|medicaid|house-(?:democrats|republicans|gop))-/.test(article)) section = "congress";
     // Try the topic first, then rotate feeds within one lookup per check.
     if (section) return [section, "politics-news", "white-house"][(lastHour || 0) % 3];
   }
