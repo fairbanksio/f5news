@@ -189,6 +189,36 @@ test("Reuters checks the official feed before a cached WZUU JSON retry", async (
   assert.equal(run.articles, 0);
 });
 
+test("Reuters retries an exact compact slug with the full partner slug and decoded headline", async () => {
+  const headline = 'Example council votes to extend "emergency funding" through December';
+  const fullSlug = "example-council-votes-to-extend-emergency-funding-through-december";
+  const compactSlug = fullSlug.replace("-to-", "-");
+  const url = retryArticle.replace(retrySlug, compactSlug);
+  const canonical = retryPartner.replace(retrySlug, fullSlug);
+  const lookup = retryUrl.replace(retrySlug, fullSlug);
+  const rendered = headline.replace('"emergency funding"', "&#8220;emergency funding&#8221;");
+  const post = retryPost({ slug: fullSlug, link: canonical, title: { rendered } });
+
+  const firstCheck = setup({ expectedPartner: canonical, body: fixture({ canonical, headline, datePublished: post.date_gmt + "Z" }) });
+  assert.equal(await firstCheck.resolve(url, headline), image);
+  assert.deepEqual(firstCheck.requests.map(request => request.url), [social, canonical]);
+
+  for (const [candidate, result] of [
+    [post, retryImage],
+    [{ ...post, title: { rendered: rendered.replace("extend", "revoke") } }, ""],
+    [{ ...post, slug: compactSlug, link: canonical.replace(fullSlug, compactSlug) }, ""],
+  ]) {
+    const run = searchRun([candidate], { expectedPartner: lookup });
+    assert.equal(await run.resolve(url, headline, retryFields), result);
+    assert.deepEqual(run.requests, [expected[0], { url: lookup, method: "GET" }]);
+    assert.equal(run.articles, 0);
+  }
+
+  const denied = searchRun([post], { expectedPartner: lookup, budget: 1 });
+  assert.equal(await denied.resolve(url, headline, retryFields), "");
+  assert.deepEqual(denied.requests, [expected[0]]);
+});
+
 test("Reuters exact missing-cover retries stop after partner rejection", async () => {
   const invalid = [
     { title: { rendered: retryTitle + " today" } },
