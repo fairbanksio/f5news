@@ -1748,6 +1748,7 @@ const peopleFeedPage = xml => {
   return { images, hasNext: images.size > 0 && next?.href === PEOPLE_FEED + "?page=2" };
 };
 
+const STRAITS_IMAGE = /^https:\/\/cassette\.sphdigital\.com\.sg\/image\/straitstimes\/[a-f0-9]{64}\?t=og$/;
 const FOX_IMAGE = /^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
 const TRUTHOUT_IMAGE = /^https:\/\/truthout\.org\/app\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
 
@@ -1802,7 +1803,7 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
       headers: feed.redirectOnly ? {} : {
         Accept: feed.json ? "application/json" : feed.html ? "text/html" :
           url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
-        ...(feed.articlePath === whoWhatWhyPath || feed.articlePath === mississippiTodayPath || url === PBS_RSS_BASE + "world" ||
+        ...(feed.useF5Agent || feed.articlePath === whoWhatWhyPath || feed.articlePath === mississippiTodayPath || url === PBS_RSS_BASE + "world" ||
           [HILL_PARTNER_FEED, FRANCE24_AMERICAS_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url)
           ? { "User-Agent": F5_USER_AGENT } : {}),
       },
@@ -1899,6 +1900,14 @@ const imageSource = async (data, options = {}) => {
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
+    if (parsedArticle?.origin === "https://www.straitstimes.com" && !parsedArticle.username && !parsedArticle.password &&
+        /^\/(?:singapore|asia|world)\/(?:[a-z0-9-]+\/)*[a-z0-9]+(?:-[a-z0-9]+)+$/.test(parsedArticle.pathname) &&
+        [...parsedArticle.searchParams.keys()].every(key => key.startsWith("utm_"))) {
+      const url = parsedArticle.origin + parsedArticle.pathname;
+      // Headlines can change. Both the canonical link and og:url must identify the same article.
+      const story = await load({ url, html: true, useF5Agent: true, parse: html => syndicatedStory(html, url, STRAITS_IMAGE) });
+      return story?.image || "";
+    }
     if (!options.fetchImpl && !options.fetchArticleImageImpl && parsedArticle?.origin === "https://www.chron.com" && !parsedArticle.username && !parsedArticle.password &&
         /^\/(?:[a-z0-9-]+\/)+article\/[a-z0-9-]+-\d+\.php$/.test(parsedArticle.pathname)) {
       return chronCover(new URL(parsedArticle.pathname, parsedArticle.origin), options);
