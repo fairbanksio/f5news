@@ -171,7 +171,7 @@ const retryPartner = `https://wzuu.com/2026/12/28/${retrySlug}/`;
 const retryUrl = `https://wzuu.com/wp-json/wp/v2/posts?slug=${retrySlug}&per_page=2`;
 const retryImage = "https://storage.googleapis.com/media.mwcradio.com/mimesis/2026-12/28/2026-12-28T164818Z_1_LYNXMPEMBR001_RTROPTP_3_EXAMPLE-COUNCIL.JPG";
 const retryFields = { thumbnailQualityCheckedAt: new Date("2026-12-28T10:12:00-08:00"), thumbnail: "" };
-const retryRequest = [{ url: retryUrl, method: "GET" }];
+const retryRequest = [expected[0], { url: retryUrl, method: "GET" }];
 
 const retryPost = (changes = {}) => searchPost({
   date: "2026-12-28T11:48:00", date_gmt: "2026-12-28T16:48:18",
@@ -181,15 +181,15 @@ const retryPost = (changes = {}) => searchPost({
   ...changes,
 });
 
-test("Reuters retries an exact missing cover with one cached WZUU JSON request", async () => {
-  const run = searchRun([retryPost()], { expectedPartner: retryUrl, budget: 1 });
+test("Reuters checks the official feed before a cached WZUU JSON retry", async () => {
+  const run = searchRun([retryPost()], { expectedPartner: retryUrl, budget: 2 });
   assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), retryImage);
   assert.equal(await run.resolve(retryArticle, retryTitle, { ...retryFields, thumbnail: undefined }), retryImage);
   assert.deepEqual(run.requests, retryRequest);
   assert.equal(run.articles, 0);
 });
 
-test("Reuters exact missing-cover retries do not fall back after rejection or denied budget", async () => {
+test("Reuters exact missing-cover retries stop after partner rejection", async () => {
   const invalid = [
     { title: { rendered: retryTitle + " today" } },
     { slug: retrySlug.replace("-library-", "-for-library-"), link: retryPartner.replace("-library-", "-for-library-") },
@@ -203,11 +203,19 @@ test("Reuters exact missing-cover retries do not fall back after rejection or de
     ...invalid.map(changes => [[retryPost(changes)], {}]),
     [[retryPost(), retryPost({ id: 67890 })], {}],
     [[], {}], [[], { body: "invalid" }], [[], { status: 302, location: retryPartner }],
-    [[retryPost()], { budget: 0 }],
   ]) {
     const run = searchRun(posts, { expectedPartner: retryUrl, ...options });
     assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : retryRequest);
+    assert.deepEqual(run.requests, retryRequest);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters skips the partner retry after an official feed error or exhausted budget", async () => {
+  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }, { feedStatus: 429 }, { feedBody: "invalid" }]) {
+    const run = searchRun([retryPost()], { expectedPartner: retryUrl, ...options });
+    assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), "");
+    assert.deepEqual(run.requests, options.budget === 0 ? [] : [expected[0]]);
     assert.equal(run.articles, 0);
   }
 });

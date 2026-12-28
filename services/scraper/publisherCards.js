@@ -228,7 +228,7 @@ const wirePostCover = async (slug, date, load, query, matchesHeadline) => {
   return isWireImage(image) ? image : "";
 };
 
-const syndicatedReutersCover = async (path, title, load) => {
+const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   const [, slug, date] = path.split("/").pop().match(/^([a-z0-9-]+)-(\d{4}-\d{2}-\d{2})$/) || [];
   const text = wireTitle(title);
   if (!slug || slug.length < 40 || text.length > 300 || !/^[ -~\p{L}\p{M}\p{P}\p{Zs}]+$/u.test(text)) return "";
@@ -236,6 +236,10 @@ const syndicatedReutersCover = async (path, title, load) => {
   if (words.length < 6) return "";
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
+  // Alternate partner formats only after checking the official feed for a newer photo.
+  if (retryMissing && full === slug && /^[ -~]+$/.test(text)) {
+    return wirePostCover(slug, date, load, "slug=" + slug, headline => headline === text);
+  }
   const compact = compactSlug(words);
   const matchesSlug = [full, compact].some(value => value === slug ||
     (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug));
@@ -303,21 +307,12 @@ const findCover = async (articleUrl, title, load, canCheckRedirects = () => true
 
   for (const source of shortLinkFeeds) {
     const article = source.articlePath(articleUrl);
-    if (article && source.articlePath === reutersPath && retryMissing) {
-      // Alternate with the official feed when a full headline identifies the exact partner slug.
-      const [, slug, date] = article.match(/\/([a-z0-9-]{40,})-(\d{4}-\d{2}-\d{2})$/) || [];
-      const text = wireTitle(title);
-      if (slug && slug.split("-").length >= 6 && text.length <= 300 && /^[ -~]+$/.test(text) &&
-          wireWords(text).join("-") === slug) {
-        return wirePostCover(slug, date, load, "slug=" + slug, headline => headline === text);
-      }
-    }
-    if (article) return shortLinkCover(article, title, load, source, canCheckRedirects);
+    if (article) return shortLinkCover(article, title, load, source, canCheckRedirects, retryMissing);
   }
   return null;
 };
 
-const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects) => {
+const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects, retryMissing) => {
   const cards = await load(feed);
   const matches = cards?.filter(({ original, card }) =>
     typeof card.uri === "string" && shortLink.test(card.uri) &&
@@ -331,7 +326,7 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
       match = cards.find(({ original, card }) => shortLink.test(card.uri) && original.uri === card.uri &&
         original.title === card.title && wireWords(wireTitle(card.title)).join("-") === slug);
     }
-    if (!match || !canCheckRedirects(match.card.uri)) return syndicatedReutersCover(article, title, load);
+    if (!match || !canCheckRedirects(match.card.uri)) return syndicatedReutersCover(article, title, load, retryMissing);
   }
   if (!match) return "";
   const { uri, thumb } = match.card;
