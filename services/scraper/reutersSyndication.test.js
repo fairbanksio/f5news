@@ -241,6 +241,62 @@ test("Reuters search skips rewrites without enough original slug evidence", asyn
   }
 });
 
+const attributionSlug = "example-says-retailers-review-major-funding-changes";
+const attributionArticle = `https://www.reuters.com/world/example/${attributionSlug}-2026-12-18/`;
+const attributionTitle = "Residents back major funding for retailers, says Example";
+const partnerTitle = "Example says residents back major funding for retailers";
+const exactSlugUrl = `https://wzuu.com/wp-json/wp/v2/posts?slug=${attributionSlug}&per_page=2`;
+
+function attributionPost(changes = {}) {
+  return searchPost({
+    slug: attributionSlug, link: `https://wzuu.com/2026/12/17/${attributionSlug}/`,
+    title: { rendered: partnerTitle }, ...changes,
+  });
+}
+
+test("Reuters finds a rotated attribution headline by exact slug after a social miss", async () => {
+  const run = searchRun([attributionPost()], { expectedPartner: exactSlugUrl });
+  assert.equal(await run.resolve(attributionArticle, attributionTitle), image);
+  assert.equal(await run.resolve(attributionArticle, attributionTitle), image);
+  assert.deepEqual(run.requests.map(r => r.url), [social, exactSlugUrl]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters exact slug lookup requires a complete attribution headline and matching wire metadata", async () => {
+  const connectorSlug = attributionSlug.replace("-funding-", "-funding-for-");
+  const otherSlug = attributionSlug + "-other";
+  const invalid = [
+    { title: { rendered: partnerTitle + " today" } },
+    { title: { rendered: partnerTitle.replace("Example", "Another Official") } },
+    { title: { rendered: attributionTitle } },
+    { slug: otherSlug, link: `https://wzuu.com/2026/12/17/${otherSlug}/` },
+    { slug: connectorSlug, link: `https://wzuu.com/2026/12/17/${connectorSlug}/` },
+    { date_gmt: "2026-12-17T03:06:58" },
+    { date: "2026-12-18T22:06:00" },
+    { link: `https://wzuu.com/2026/12/18/${attributionSlug}/` },
+    { author: 123 },
+    { content: { rendered: "<p>EXAMPLE, Dec 18 - Details.</p>" } },
+    { meta: { _thumbnail_url: image + "?unexpected=1" } },
+  ];
+  for (const changes of invalid) {
+    const run = searchRun([attributionPost(changes)], { expectedPartner: exactSlugUrl });
+    assert.equal(await run.resolve(attributionArticle, attributionTitle), "", JSON.stringify(changes));
+    assert.deepEqual(run.requests.map(r => r.url), [social, exactSlugUrl]);
+    assert.equal(run.articles, 0);
+  }
+  const ambiguous = searchRun([attributionPost(), attributionPost({ id: 67890 })], { expectedPartner: exactSlugUrl });
+  assert.equal(await ambiguous.resolve(attributionArticle, attributionTitle), "");
+});
+
+test("Reuters exact slug lookup respects the request budget and requires a successful social lookup", async () => {
+  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }]) {
+    const run = searchRun([attributionPost()], { expectedPartner: exactSlugUrl, ...options });
+    assert.equal(await run.resolve(attributionArticle, attributionTitle), "");
+    assert.deepEqual(run.requests.map(r => r.url), options.budget === 0 ? [] : [social]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 const summary = "Wire report: Retailers in the example district have published detailed community plans. " +
   "Shoppers in several towns will have new options, according to people familiar with the proposals.";
 const termsUrl = "https://wzuu.com/wp-json/wp/v2/posts?search=example%20retailers&after=2026-12-17T00:00:00&before=2026-12-19T00:00:00&per_page=2";
