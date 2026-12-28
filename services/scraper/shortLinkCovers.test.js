@@ -13,9 +13,12 @@ for (const { name, article, handle, shortHost, did, sub } of [
     handle: "financialtimes.com", shortHost: "ft.trib.al", did: "did:plc:5u54z2qgkq43dh2nzwzdbbhb", sub: "politics" },
   { name: "Bloomberg", article: "https://www.bloomberg.com/news/articles/2026-12-22/example-officials-review-council-funding",
     handle: "bloomberg.com", shortHost: "bloom.bg", did: "did:plc:uewxgchsjy4kmtu7dcxa77us", sub: "politics" },
+  { name: "Center for American Progress", article: "https://www.americanprogress.org/article/example-officials-review-1-year-of-council-funding/",
+    handle: "americanprogress.bsky.social", shortHost: "ampr.gs", did: "did:plc:tmnddtemeiacznaj74xm72tq", sub: "politics" },
   { name: "Reuters", article: "https://www.reuters.com/legal/government/example-officials-review-council-funding-2026-12-18/",
     handle: "reuters.com", shortHost: "reut.rs", did: "did:plc:jbvnehrrdqoulco4rf5gxg5r", sub: "news" },
 ]) {
+  const exactTitle = name === "Center for American Progress";
   const social = `https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${handle}&limit=50&filter=posts_no_replies`;
   const short = `https://${shortHost}/Fixture1`;
   const host = new URL(article).hostname;
@@ -133,7 +136,7 @@ for (const { name, article, handle, shortHost, did, sub } of [
     });
   }
 
-  if (name === "Bloomberg" || name === "Miami Herald") {
+  if (exactTitle || name === "Bloomberg" || name === "Miami Herald") {
     test(`${name} rejects a thumbnail reused for a different official story before checking links`, async () => {
       const other = withTitle("Example lawmakers approve a separate regional transport proposal");
       other.post.uri = `at://${did}/app.bsky.feed.post/other`;
@@ -155,14 +158,33 @@ for (const { name, article, handle, shortHost, did, sub } of [
     assert.equal(run.articles, 0);
   });
 
-  test(`${name} normalizes case and punctuation and allows one leading word`, async () => {
-    for (const headline of [title.toUpperCase() + "!", "The " + title, title.split(" ").slice(1).join(" ")]) {
+  const leadingWordVariants = ["The " + title, title.split(" ").slice(1).join(" ")];
+  const matchingTitles = exactTitle ? [title.toUpperCase() + "!"] : [title.toUpperCase() + "!", ...leadingWordVariants];
+  const titleRule = exactTitle ? "requires an exact normalized headline" : "normalizes case and punctuation and allows one leading word";
+  test(`${name} ${titleRule}`, async () => {
+    for (const headline of matchingTitles) {
       const run = setup();
       assert.equal(await run.resolve(article, headline), thumb);
       assert.deepEqual(run.requests, expected);
       assert.equal(run.articles, 0);
     }
   });
+
+  if (exactTitle) {
+    test(`${name} rejects conflicting card titles and leading-word differences before checking links`, async () => {
+      const conflict = card();
+      conflict.post.record.embed.external.title = title.toUpperCase();
+      for (const [feed, headline] of [
+        [[conflict], title],
+        ...leadingWordVariants.map(variant => [[card()], variant]),
+      ]) {
+        const run = setup({ feed });
+        assert.equal(await run.resolve(article, headline), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
+  }
 
   test(`${name} rejects short, unrelated and ambiguous titles before checking links`, async () => {
     for (const [feed, headline] of [
