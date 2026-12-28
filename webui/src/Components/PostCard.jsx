@@ -72,6 +72,12 @@ const isTechdirtPlaceholder = thumbnail => {
     (isTechdirtHost(url.hostname) && /\/(td-rect-logo-white|techdirt-white-square|footer-logo)\.png$/.test(url.pathname));
 };
 
+const isCnnPlaceholder = thumbnail => {
+  const url = new URL(thumbnail);
+  return isSmallPreview(thumbnail) ||
+    (url.hostname === 'media.cnn.com' && url.pathname === '/api/v1/images/stellar/prod/150325082132-social-gfx-breaking-news.jpg');
+};
+
 const isNewsdayPlaceholder = thumbnail => {
   const url = new URL(thumbnail);
   return isSmallPreview(thumbnail) ||
@@ -94,7 +100,7 @@ const getPublisherFallback = post => {
     return { src: cspanCoverSrc, label: 'C-SPAN', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
   }
   if (hostname === 'cnn.com' || hostname.endsWith('.cnn.com')) {
-    return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
+    return { src: cnnLogoSrc, label: 'CNN', minArticleWidth: 321, isPlaceholder: isCnnPlaceholder, isLogo: false };
   }
   if (hostname === 'newsday.com' || hostname === 'www.newsday.com') {
     return { src: newsdayLogoSrc, label: 'Newsday', minArticleWidth: 321, isPlaceholder: isNewsdayPlaceholder, isLogo: false };
