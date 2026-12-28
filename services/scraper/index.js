@@ -44,6 +44,7 @@ const PUBLISHER_BACKFILL_MIN_REMAINING_MS = 13_000;
 const IMAGE_BACKFILL_LOOKBACK_SECONDS = 8 * 60 * 60;
 const IMAGE_QUALITY_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const POLITICS_COOLDOWN_GRACE_MS = 5_000;
+const MISSING_COVER_RETRY_MINUTES = 30;
 const BBC_NEWS_PHOTO = /^https:\/\/ichef\.bbci\.co\.uk\/news\/\d+\/branded_news\/([a-f0-9]+\/live\/[a-f0-9-]+\.jpg)$/;
 
 const persistenceOptions = (options, deadline) => {
@@ -180,10 +181,30 @@ const missingThumbnailFilter = () => ({
   ],
 });
 
+// Match the normal posts API window, including the change between four and eight hours.
+const feedCutoffAt = time => Math.floor(time / 1000) - (new Date(time).getUTCHours() >= 11 ? 4 : 8) * 3600;
+
+const expiringMissingCovers = async (newPostModel, cutoff, nextCutoff, onReadError) => {
+  if (nextCutoff <= cutoff) return [];
+  try {
+    // Rank before filtering missing covers so off-screen posts cannot take the extra turn.
+    const visible = await newPostModel.find(
+      { sub: "politics", upvoteCount: { $gt: 5 }, created_utc: { $gt: cutoff } },
+      { _id: 1, created_utc: 1, thumbnail: 1 },
+      { lean: true, sort: { upvoteCount: -1, created_utc: 1 }, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 }
+    );
+    return visible.filter(post => post.created_utc <= nextCutoff && !hasUsableThumbnail(post.thumbnail))
+      .map(post => post._id);
+  } catch (error) {
+    onReadError(error);
+    return [];
+  }
+};
+
 const findMissingThumbnailPosts = async (
   newPostModel,
   subreddit,
-  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, publisherOnly = false, publisherTarget, useWaitOrder = false, singleScheduledFeed = false, limit } = {}
+  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, onReadError, publisherOnly = false, publisherTarget, useWaitOrder = false, singleScheduledFeed = false, limit } = {}
 ) => {
   const currentTime = now().getTime();
   const createdAfter = Math.floor(currentTime / 1000) - lookbackSeconds;
@@ -195,6 +216,21 @@ const findMissingThumbnailPosts = async (
     { thumbnailQualityCheckedAt: { $exists: false } },
     { thumbnailQualityCheckedAt: { $lt: new Date(checkedBefore) } },
   ] };
+  const feedCutoff = feedCutoffAt(currentTime);
+  let expiringIds = [];
+  if (publisherOnly && singleScheduledFeed && useWaitOrder && subreddit === "politics") {
+    // Ignore differences of a few seconds within the same scheduled minute.
+    // The same interval bounds eligibility and cooldown to one early try per visibility window.
+    const minute = Math.floor(currentTime / 60_000);
+    const nextCutoff = feedCutoffAt((minute + MISSING_COVER_RETRY_MINUTES) * 60_000);
+    expiringIds = await expiringMissingCovers(newPostModel, feedCutoff, nextCutoff, onReadError);
+    if (expiringIds.length) {
+      const retryBefore = new Date((minute - MISSING_COVER_RETRY_MINUTES + 1) * 60_000);
+      qualityCooldown.$or.push({
+        _id: { $in: expiringIds }, ...missingThumbnailFilter(), thumbnailQualityCheckedAt: { $lt: retryBefore },
+      });
+    }
+  }
   const filter = {
     sub: subreddit,
     created_utc: { $gt: createdAfter },
@@ -228,20 +264,18 @@ const findMissingThumbnailPosts = async (
   };
 
   if (useWaitOrder) {
-    // Match the posts API's normal window. Older cards can still use spare slots.
-    const feedHours = new Date(currentTime).getUTCHours() >= 11 ? 4 : 8;
-    const feedCutoff = Math.floor(currentTime / 1000) - feedHours * 3600;
     return newPostModel.aggregate([
       { $match: filter },
       { $set: {
         // Spend spare checks on wider BBC photos only after missing and low-quality covers.
         bbcUpgrade: { $regexMatch: { input: { $ifNull: ["$thumbnail", ""] }, regex: BBC_NEWS_PHOTO.source } },
+        expiringMissing: { $in: ["$_id", expiringIds] },
         inFeedWindow: { $and: [{ $gt: ["$created_utc", feedCutoff] }, { $gt: ["$upvoteCount", 5] }] },
         coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
       } },
-      { $sort: { bbcUpgrade: 1, inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } },
+      { $sort: { bbcUpgrade: 1, expiringMissing: -1, inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } },
       { $limit: limit },
-      { $unset: ["bbcUpgrade", "inFeedWindow", "coverWaitSince"] },
+      { $unset: ["bbcUpgrade", "expiringMissing", "inFeedWindow", "coverWaitSince"] },
     ]).option(persistenceOptions({}, deadline));
   }
 
@@ -424,6 +458,9 @@ const backfillMissingPostImages = async (
   try {
     posts = await findMissingThumbnailPosts(newPostModel, subreddit, {
       now, deadline, publisherOnly, publisherTarget, limit,
+      onReadError: error => logStructured(logger, {
+        eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "visible_covers", ...errorFields(error, redactionValues),
+      }),
       useWaitOrder: Boolean(publisherRequestBudget), singleScheduledFeed: publisherRequestBudget?.singleScheduledFeed,
     });
   } catch (error) {
