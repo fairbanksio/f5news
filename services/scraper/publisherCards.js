@@ -236,11 +236,12 @@ const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   if (words.length < 6) return "";
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
-  // Alternate partner formats only after checking the official feed for a newer photo.
-  if (retryMissing && full === slug && /^[ -~]+$/.test(text)) {
-    return wirePostCover(slug, date, load, "slug=" + slug, headline => headline === text);
-  }
   const compact = compactSlug(words);
+  // Alternate partner formats only after checking the official feed for a newer photo.
+  if (retryMissing && (full === slug || compact === slug) && /^[ -~]+$/.test(text)) {
+    // WordPress renders typographic double quotes as numeric entities.
+    return wirePostCover(full, date, load, "slug=" + full, headline => headline.replace(/&#822[01];/g, '"') === text);
+  }
   const matchesSlug = [full, compact].some(value => value === slug ||
     (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug));
   if (!matchesSlug && compactSlug(words.filter(word => word !== "from")) !== slug) {
