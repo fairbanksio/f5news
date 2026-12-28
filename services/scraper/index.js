@@ -184,7 +184,7 @@ const missingThumbnailFilter = () => ({
 // Match the normal posts API window, including the change between four and eight hours.
 const feedCutoffAt = time => Math.floor(time / 1000) - (new Date(time).getUTCHours() >= 11 ? 4 : 8) * 3600;
 
-const expiringMissingCovers = async (newPostModel, cutoff, nextCutoff, logger) => {
+const expiringMissingCovers = async (newPostModel, cutoff, nextCutoff, onReadError) => {
   if (nextCutoff <= cutoff) return [];
   try {
     // Rank before filtering missing covers so off-screen posts cannot take the extra turn.
@@ -196,7 +196,7 @@ const expiringMissingCovers = async (newPostModel, cutoff, nextCutoff, logger) =
     return visible.filter(post => post.created_utc <= nextCutoff && !hasUsableThumbnail(post.thumbnail))
       .map(post => post._id);
   } catch (error) {
-    logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit: "politics", stage: "visible_covers", ...errorFields(error) });
+    onReadError(error);
     return [];
   }
 };
@@ -204,7 +204,7 @@ const expiringMissingCovers = async (newPostModel, cutoff, nextCutoff, logger) =
 const findMissingThumbnailPosts = async (
   newPostModel,
   subreddit,
-  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, logger, publisherOnly = false, publisherTarget, useWaitOrder = false, singleScheduledFeed = false, limit } = {}
+  { now = () => new Date(), lookbackSeconds = IMAGE_BACKFILL_LOOKBACK_SECONDS, deadline, onReadError, publisherOnly = false, publisherTarget, useWaitOrder = false, singleScheduledFeed = false, limit } = {}
 ) => {
   const currentTime = now().getTime();
   const createdAfter = Math.floor(currentTime / 1000) - lookbackSeconds;
@@ -223,7 +223,7 @@ const findMissingThumbnailPosts = async (
     // The same interval bounds eligibility and cooldown to one early try per visibility window.
     const minute = Math.floor(currentTime / 60_000);
     const nextCutoff = feedCutoffAt((minute + MISSING_COVER_RETRY_MINUTES) * 60_000);
-    expiringIds = await expiringMissingCovers(newPostModel, feedCutoff, nextCutoff, logger);
+    expiringIds = await expiringMissingCovers(newPostModel, feedCutoff, nextCutoff, onReadError);
     if (expiringIds.length) {
       const retryBefore = new Date((minute - MISSING_COVER_RETRY_MINUTES + 1) * 60_000);
       qualityCooldown.$or.push({
@@ -457,7 +457,10 @@ const backfillMissingPostImages = async (
   let posts;
   try {
     posts = await findMissingThumbnailPosts(newPostModel, subreddit, {
-      now, deadline, logger, publisherOnly, publisherTarget, limit,
+      now, deadline, publisherOnly, publisherTarget, limit,
+      onReadError: error => logStructured(logger, {
+        eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: "visible_covers", ...errorFields(error, redactionValues),
+      }),
       useWaitOrder: Boolean(publisherRequestBudget), singleScheduledFeed: publisherRequestBudget?.singleScheduledFeed,
     });
   } catch (error) {
