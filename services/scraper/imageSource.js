@@ -77,6 +77,8 @@ const NBC_NY_TILE = /^https:\/\/media\.nbcnewyork\.com\/\d{4}\/\d{2}\/Tile-NBC-N
 
 const WHMI_FOX_ARTICLE = /^https:\/\/(?:www\.)?whmi\.com\/news\/fox\/([a-z0-9]+(?:-[a-z0-9]+)+)\/?(?:[?#].*)?$/;
 const GENERIC_COVERS = [
+  { article: /^https:\/\/(?:(?:www|edition)\.)?cnn\.com\//i,
+    image: /^https:\/\/media\.cnn\.com\/api\/v1\/images\/stellar\/prod\/150325082132-social-gfx-breaking-news\.jpg(?:[?#].*)?$/i },
   { article: /^https:\/\/(?:www\.)?nbcnewyork\.com\/(?:[a-z0-9-]+\/)+\d+\/?(?:[?#].*)?$/i, image: NBC_NY_TILE },
   { article: /^https:\/\/www\.newsday\.com\/news\/(?:[a-z0-9-]+\/)*[a-z0-9-]+-[a-z0-9]+\/?(?:[?#].*)?$/i,
     image: /^https:\/\/assets\.projects\.newsday\.com\/logos\/nd-fb-share-logo-600x315\.jpg(?:[?#].*)?$/i },
@@ -1709,6 +1711,7 @@ const publisherFeedImages = (xml, feed) => {
         continue;
       }
       if (medium !== "image" || !(Number(width) >= 320)) continue;
+      if (articlePath === cnnArticlePath && isGenericCover(candidate.href)) continue;
       if (articlePath === apArticlePath && !candidate.pathname.startsWith("/apnews.com/")) continue;
       if (Number(width) <= selectedWidth) continue;
       images.set(article, candidate.href);

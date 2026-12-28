@@ -392,6 +392,20 @@ describe('Politico cover fallback', () => {
 
 describe('CNN cover fallback', () => {
   const cnnPost = { ...post, domain: 'cnn.com', url: 'https://edition.cnn.com/story' };
+  const breakingNewsGraphic = 'https://media.cnn.com/api/v1/images/stellar/prod/150325082132-social-gfx-breaking-news.jpg';
+
+  test.each(['?c=original', '?c=16x9&q=w_800,c_fill'])('uses the local image for the breaking news graphic with %s', query => {
+    render(<PostCard post={{ ...cnnPost, thumbnail: `${breakingNewsGraphic}${query}` }} elId={0} />);
+    expect(screen.getByRole('img', { name: 'CNN' })).toHaveAttribute('src', cnnLogoSrc);
+  });
+
+  test.each([
+    'https://media.cnn.com/api/v1/images/stellar/prod/image-20261228040439287.png?c=original',
+    `${breakingNewsGraphic.replace('media.cnn.com', 'media.cnn.com.example.org')}?c=original`,
+  ])('keeps unrelated images: %s', thumbnail => {
+    render(<PostCard post={{ ...cnnPost, thumbnail }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', thumbnail);
+  });
 
   test.each([140, 320])('uses the supplied image for a known %i px preview', width => {
     render(<PostCard post={{ ...cnnPost, thumbnail: `https://external-preview.redd.it/photo.jpg?width=${width}` }} elId={0} />);
