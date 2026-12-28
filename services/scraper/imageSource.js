@@ -1943,7 +1943,12 @@ const imageSource = async (data, options = {}) => {
     }
     const path = sfgate.articlePath(articleUrl);
     if (path) return sfgate.findCover(path, load);
-    const card = await publisherCards.findCover(articleUrl, data.title, load);
+    const canCheckRedirects = url => {
+      if (!options.remainingPublisherRequests || options.remainingPublisherRequests() >= 2) return true;
+      const cache = publisherFeedCaches.get(normalizeFetch(options.fetchImpl || fetch));
+      return cache?.get(url)?.expiresAt > Date.now();
+    };
+    const card = await publisherCards.findCover(articleUrl, data.title, load, canCheckRedirects);
     if (card !== null) return card;
     for (const feed of SCHEDULED_PUBLISHER_FEEDS) {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;

@@ -3,6 +3,7 @@ const test = require("node:test");
 const { imageSource } = require("./imageSource");
 
 const title = "Example officials review funding after public council vote";
+const intermediary = "https://trib.al/Example2";
 
 for (const { name, article, handle, shortHost, did, sub } of [
   { name: "USA Today", article: "https://www.usatoday.com/story/news/politics/2026/12/21/example-officials-review-council-funding/12345678901/",
@@ -48,12 +49,13 @@ for (const { name, article, handle, shortHost, did, sub } of [
     return entry;
   };
 
-  function setup({ feed = [card()], budget = 2, status = 302, location = article + "?tracking=fixture", feedStatus = 200 } = {}) {
+  function setup({ feed = [card()], budget = 2, status = 302, location = article + "?tracking=fixture", finalLocation, feedStatus = 200, trackBudget = false } = {}) {
     const requests = [];
     let articles = 0;
     const options = {
       publisherOnly: true, allowRssFallback: false,
       takePublisherRequest: () => requests.length < budget,
+      remainingPublisherRequests: trackBudget ? () => budget - requests.length : undefined,
       resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
       fetchImpl: async (url, request) => {
         requests.push({ url, method: request.method || "GET" });
@@ -62,6 +64,13 @@ for (const { name, article, handle, shortHost, did, sub } of [
           assert.equal(request.method || "GET", "GET");
           return { ok: feedStatus === 200, status: feedStatus,
             headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify({ feed }) };
+        }
+        if (name === "Reuters" && url.startsWith("https://wzuu.com/")) {
+          return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => "[]" };
+        }
+        if (url === intermediary && finalLocation) {
+          assert.equal(request.method, "HEAD");
+          return { ok: false, status: 301, headers: new Headers({ location: finalLocation }) };
         }
         assert.equal(url, short);
         assert.equal(request.method, "HEAD");
@@ -134,9 +143,89 @@ for (const { name, article, handle, shortHost, did, sub } of [
         assert.equal(run.articles, 0);
       }
     });
+
+    test("Bloomberg does not follow the Reuters redirect intermediary", async () => {
+      const run = setup({ budget: 3, location: intermediary, finalLocation: article });
+      assert.equal(await run.resolve(), "");
+      assert.deepEqual(run.requests, expected);
+      assert.equal(run.articles, 0);
+    });
   }
 
-  if (exactTitle || name === "Bloomberg" || name === "Miami Herald") {
+  if (name === "Reuters") {
+    const original = "Officials announce emergency relief funding after coastal storms";
+    const revised = "New federal aid reaches coastal counties after floods, officials say";
+    const story = "https://www.reuters.com/world/americas/officials-announce-emergency-relief-funding-after-coastal-storms-2026-12-18/";
+    const twoHops = [...expected, { url: intermediary, method: "HEAD" }];
+    const first = () => withTitle(original);
+    const second = () => {
+      const entry = first();
+      const alternateCid = "bafysecond";
+      entry.post.uri = `at://${did}/app.bsky.feed.post/second`;
+      entry.post.record.createdAt = "2026-12-17T18:00:00Z";
+      entry.post.record.embed.external.uri = entry.post.embed.external.uri = "https://reut.rs/Fixture2";
+      entry.post.record.embed.external.thumb.ref.$link = alternateCid;
+      entry.post.embed.external.thumb = thumb.replace(cid, alternateCid);
+      return entry;
+    };
+
+    test("Reuters checks the first exact original title through two cached redirects", async () => {
+      const run = setup({ feed: [first(), second()], budget: 3, trackBudget: true, location: intermediary, finalLocation: story + "?source=fixture" });
+      assert.equal(await run.resolve(story, revised), thumb);
+      assert.equal(await run.resolve(story, revised), thumb);
+      assert.deepEqual(run.requests, twoHops);
+      assert.equal(run.articles, 0);
+    });
+
+    test("Reuters reserves the last lookup for the exact partner slug on a reordered headline", async () => {
+      const slug = "example-says-officials-announce-emergency-relief-funding";
+      const url = `https://www.reuters.com/world/example/${slug}-2026-12-18/`;
+      const run = setup({ feed: [withTitle("Example says officials announce emergency relief funding")], trackBudget: true });
+      await run.resolve(url, "Officials expand emergency relief funding, says Example");
+      assert.deepEqual(run.requests, [expected[0], {
+        url: `https://wzuu.com/wp-json/wp/v2/posts?slug=${slug}&per_page=2`, method: "GET",
+      }]);
+    });
+
+    test("Reuters original-title matches can resolve directly or stop before a denied second hop", async () => {
+      const direct = setup({ feed: [first()], location: story });
+      assert.equal(await direct.resolve(story, revised), thumb);
+      assert.deepEqual(direct.requests, expected);
+      const denied = setup({ feed: [first()], location: intermediary, finalLocation: story });
+      assert.equal(await denied.resolve(story, revised), "");
+      assert.deepEqual(denied.requests, expected);
+    });
+
+    test("Reuters requires an exact original title in both card and record before checking its link", async () => {
+      const conflict = first();
+      conflict.post.record.embed.external.title = revised;
+      for (const entry of [conflict, withTitle(original + " Today")]) {
+        const run = setup({ feed: [entry], location: story });
+        assert.equal(await run.resolve(story, revised), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+      }
+    });
+
+    test("Reuters only follows a bare HTTPS intermediary and accepts the exact final story", async () => {
+      for (const location of [
+        "http://trib.al/Example2", "https://trib.al.example/Example2", "https://user@trib.al/Example2",
+        "https://trib.al:8443/Example2", intermediary + "?unexpected=1", intermediary + "#fragment",
+        "https://trib.al/nested/Example2", "https://trib.al/Example_2",
+      ]) {
+        const run = setup({ feed: [first()], budget: 3, location });
+        assert.equal(await run.resolve(story, revised), "");
+        assert.deepEqual(run.requests, expected);
+      }
+      for (const finalLocation of [story + "other", story + "#fragment", "https://trib.al/Third"]) {
+        const run = setup({ feed: [first()], budget: 3, location: intermediary, finalLocation });
+        assert.equal(await run.resolve(story, revised), "");
+        assert.deepEqual(run.requests, twoHops);
+        assert.equal(run.articles, 0);
+      }
+    });
+  }
+
+  if (exactTitle || name === "Bloomberg" || name === "Miami Herald" || name === "Reuters") {
     test(`${name} rejects a thumbnail reused for a different official story before checking links`, async () => {
       const other = withTitle("Example lawmakers approve a separate regional transport proposal");
       other.post.uri = `at://${did}/app.bsky.feed.post/other`;
