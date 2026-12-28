@@ -1408,7 +1408,16 @@ const scienceNewsPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const wsjWorldPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.wsj.com" || url.username || url.password ||
+      !/^\/world\/(?:[a-z0-9-]+\/)*[a-z0-9-]+-[a-f0-9]{8}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", articlePath: wsjWorldPath,
+    imageHost: "images.wsj.net", feedOnly: true },
   { url: "https://www.sciencenews.org/feed", articlePath: scienceNewsPath, feedOnly: true,
     imageHost: "media.sciencenews.org", enclosurePath: "/wp-content/uploads/sites/2/" },
   { url: "https://www.is.fi/rss/kotimaa.xml", articlePath: iltaSanomatId, feedOnly: true,
@@ -1536,7 +1545,7 @@ const publisherFeedImages = (xml, feed) => {
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ((articlePath === iltaSanomatId || articlePath === scienceNewsPath) && item.match(/<link\b/gi)?.length !== 1) {
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath].includes(articlePath) && item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
         const id = articlePath(decodeHtml(value.trim()));
@@ -1550,7 +1559,7 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if ([iltaSanomatId, skyNewsPath, scienceNewsPath].includes(articlePath) || feed.url === AP_SPORTS_FEED ||
+    if ([iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath].includes(articlePath) || feed.url === AP_SPORTS_FEED ||
         feed.url === FRANCE24_AMERICAS_FEED || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
@@ -1674,16 +1683,17 @@ const publisherFeedImages = (xml, feed) => {
       images.set(article, images.has(article) ? "" : image);
       continue;
     }
-    if (articlePath === peopleArticlePath) {
-      // People lists one story photo without dimensions. The scheduled width check measures it.
+    if (articlePath === peopleArticlePath || articlePath === wsjWorldPath) {
+      // Both feeds list one story photo without dimensions. The scheduled width check measures it.
       const tags = item.match(/<media:content\b[^>]*>/gi);
       if (tags?.length !== 1) continue;
       const { url, medium, type } = parseAttributes(tags[0]);
       const image = URL.parse(url);
-      if (medium === "image" && type === "image/jpeg" && image?.hostname === imageHost &&
-          /^\/thmb\/.+\.jpe?g$/i.test(image.pathname) && isPublisherUrl(url, { httpsOnly: true })) {
-        images.set(article, image.href);
-      }
+      if (medium !== "image" || type !== "image/jpeg" || image?.hostname !== imageHost ||
+          !isPublisherUrl(url, { httpsOnly: true })) continue;
+      const photo = articlePath === wsjWorldPath ? /^https:\/\/images\.wsj\.net\/im-\d+$/.test(url) :
+        /^\/thmb\/.+\.jpe?g$/i.test(image.pathname);
+      if (photo) images.set(article, image.href);
       continue;
     }
     if (articlePath === interceptArticlePath) {
