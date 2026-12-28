@@ -1825,6 +1825,7 @@ const peopleFeedPage = xml => {
   return { images, hasNext: images.size > 0 && next?.href === PEOPLE_FEED + "?page=2" };
 };
 
+const SBS_IMAGE = /^https:\/\/img\.sbs\.co\.kr\/newimg\/news\/\d{8}\/\d+_1280\.jpg$/;
 const STRAITS_IMAGE = /^https:\/\/cassette\.sphdigital\.com\.sg\/image\/straitstimes\/[a-f0-9]{64}\?t=og$/;
 const FOX_IMAGE = /^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
 const TRUTHOUT_IMAGE = /^https:\/\/truthout\.org\/app\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
@@ -1977,6 +1978,15 @@ const imageSource = async (data, options = {}) => {
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
+    if (parsedArticle?.hostname === "mnews.sbs.co.kr" && parsedArticle.pathname === "/english/article.do") {
+      // The mobile redirect drops the ID. The desktop page uses news_id in both identity tags.
+      const id = parsedArticle.search.match(/^\?newsId=(N\d{10})$/)?.[1];
+      if (!id || !isPublisherUrl(articleUrl, { httpsOnly: true })) return "";
+      const url = "https://news.sbs.co.kr/english/article.do?newsId=" + id;
+      const canonical = "https://news.sbs.co.kr/english/article.do?news_id=" + id;
+      const story = await load({ url, html: true, parse: html => syndicatedStory(html, canonical, SBS_IMAGE) });
+      return story?.image || "";
+    }
     if (parsedArticle?.origin === "https://www.straitstimes.com" && !parsedArticle.username && !parsedArticle.password &&
         /^\/(?:singapore|asia|world)\/(?:[a-z0-9-]+\/)*[a-z0-9]+(?:-[a-z0-9]+)+$/.test(parsedArticle.pathname) &&
         [...parsedArticle.searchParams.keys()].every(key => key.startsWith("utm_"))) {
