@@ -418,6 +418,39 @@ const cbcLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
     (url.startsWith(src) && /^Resize%3D\d+$/i.test(url.slice(src.length)))) ? src : "";
 };
 
+// The Gleaner's social image is square. Use a wider lead only for the same article and photo.
+const gleanerLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
+  const article = URL.parse(articleUrl);
+  if (article?.origin !== "https://jamaica-gleaner.com" || article.username || article.password ||
+      !/^\/article\/world-news\/\d{8}\/[a-z0-9-]+$/.test(article.pathname) || ogImages.length !== 1) return "";
+  const page = URL.parse(pageUrl);
+  const canonical = [...metadata.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
+    .filter(link => link.rel === "canonical");
+  if (canonical.length !== 1 || page?.origin !== article.origin || page.pathname !== article.pathname ||
+      page.username || page.password ||
+      canonical[0].href?.replace(/^http:/, "https:") !== article.origin + article.pathname) return "";
+  const asset = ogImages[0].url.match(/^https?:\/\/jamaica-gleaner\.com\/sites\/default\/files\/styles\/1_1_large\/public\/media\/article_images\/(\d{4}\/\d{2}\/\d{2}\/\d+\/\d+\.jpg)(?:\?|$)/)?.[1];
+  if (!asset) return "";
+  const visible = metadata.replace(/<template\b[^>]*>[\s\S]*?(?:<\/template>|$)/gi, "");
+  const leads = [...visible.matchAll(/(<div\b[^>]*>)\s*<picture\b[^>]*>([\s\S]*?)<\/picture>/gi)]
+    .filter(([, tag]) => parseAttributes(tag).class?.split(/\s+/).includes("article--featured-image"));
+  if (leads.length !== 1) return "";
+  let best = "";
+  let widest = Math.max(800, declaredImageWidth(ogImages[0].width) || 0);
+  for (const [tag] of leads[0][2].matchAll(/<source\b[^>]*>/gi)) {
+    const { srcset, type, width, height } = parseAttributes(tag);
+    if (type !== "image/jpeg" || !(Number(width) > widest && Number(height) > 0 && Number(width) > Number(height))) continue;
+    for (const entry of (srcset || "").split(",")) {
+      const match = entry.trim().match(/^(\/sites\/default\/files\/styles\/hero_[sml]_x2_scaled\/public\/media\/article_images\/([\d/]+\.jpg)\?itok=[\w-]{8})\s+(\d+)w$/);
+      if (match && match[2] === asset && match[3] === width) {
+        best = article.origin + match[1];
+        widest = Number(width);
+      }
+    }
+  }
+  return best;
+};
+
 const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, articleUrl } = {}) => {
   if (typeof html !== "string") return "";
   const boundedHtml = Buffer.from(html).subarray(0, DEFAULT_MAX_BYTES).toString("utf8");
@@ -443,6 +476,10 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
     if ((attributes.rel || "").toLowerCase().split(/\s+/).includes("image_src") && attributes.href) {
       links.push({ url: attributes.href });
     }
+  }
+  if (publisherOnly && articleUrl?.startsWith("https://jamaica-gleaner.com/")) {
+    const lead = gleanerLeadImage(metadata, articleUrl, pageUrl, ogImages);
+    if (lead) return lead;
   }
   if (publisherOnly && onCbcImage) {
     const lead = cbcLeadImage(metadata, articleUrl, pageUrl, ogImages);
