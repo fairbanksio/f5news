@@ -37,6 +37,13 @@ const usaTodayPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const americanProgressPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.americanprogress.org" || url.username || url.password ||
+      !/^\/article\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const miamiHeraldPath = value => {
   const url = URL.parse(value);
   if (!url || url.origin !== "https://www.miamiherald.com" || url.username || url.password ||
@@ -123,10 +130,12 @@ const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersj
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
 const bloomberg = authorFeed("bloomberg.com", "did:plc:uewxgchsjy4kmtu7dcxa77us");
 const miamiHerald = authorFeed("miamiherald.com", "did:plc:7blh5fitc6pgieykmlugwtxo");
+const americanProgress = authorFeed("americanprogress.bsky.social", "did:plc:tmnddtemeiacznaj74xm72tq");
 
 const associatedPress = authorFeed("apnews.com", "did:plc:a67zdrt4nl2tv2qojpngogbq");
 const bitly = /^https:\/\/bit\.ly\/[a-zA-Z0-9]+$/;
 const shortLinkFeeds = [
+  { articlePath: americanProgressPath, feed: americanProgress, shortLink: /^https:\/\/ampr\.gs\/[a-zA-Z0-9]+$/ },
   { articlePath: bloombergPath, feed: bloomberg, shortLink: /^https:\/\/bloom\.bg\/[a-zA-Z0-9]+$/ },
   { articlePath: usaTodayPath, feed: authorFeed("usatoday.com", "did:plc:2h5oj7dfciesiknuazc3s3mo"), shortLink: bitly },
   { articlePath: miamiHeraldPath, feed: miamiHerald, shortLink: bitly },
@@ -153,7 +162,7 @@ const matchesTitle = (title, cardTitle, feed) => {
   if (b.length < 30) return false;
   const words = b.split(" ").length;
   if (a === b) return words >= (feed === financialTimes ? 5 : 6);
-  if (words < 6) return false;
+  if (words < 6 || feed === americanProgress) return false;
   if (feed === bloomberg && revisedBloombergTitle(a, b)) return true;
   // A shared headline can add one leading word. Only the redirect proves identity.
   return a.slice(a.indexOf(" ") + 1) === b;
@@ -293,11 +302,12 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
   const cards = await load(feed);
   const matches = cards?.filter(({ original, card }) =>
     typeof card.uri === "string" && shortLink.test(card.uri) &&
-    original.uri === card.uri && (feed !== associatedPress || original.title === card.title) && matchesTitle(title, card.title, feed));
+    original.uri === card.uri && (![associatedPress, americanProgress].includes(feed) || original.title === card.title) &&
+    matchesTitle(title, card.title, feed));
   if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
   if (matches?.length !== 1) return "";
   const { uri, thumb } = matches[0].card;
-  if ([bloomberg, associatedPress, miamiHerald].includes(feed) &&
+  if ([bloomberg, associatedPress, miamiHerald, americanProgress].includes(feed) &&
       cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
   const destination = await load({ url: uri, redirectOnly: true });
   return articlePath(destination) === article && !URL.parse(destination).hash ? thumb : "";
