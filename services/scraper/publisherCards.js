@@ -199,6 +199,13 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
     const midnight = offset => new Date(published + offset * 86400000).toISOString().slice(0, 19);
     query = "search=" + encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
   }
+  return wirePostCover(slug, date, load, query, (headline, partnerSlug) => {
+    if (reordered) return headline.toLowerCase() === (speaker[2] + " says " + speaker[1]).toLowerCase();
+    return summary ? wireWords(headline).join("-") === partnerSlug : headline === title;
+  });
+};
+
+const wirePostCover = async (slug, date, load, query, matchesHeadline) => {
   const posts = await load({
     url: "https://wzuu.com/wp-json/wp/v2/posts?" + query + "&per_page=2",
     json: true, parse: JSON.parse,
@@ -209,11 +216,8 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
         !/^(?:<p>By [^<]{1,150}<\/p>\s*)?<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) ||
         typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
-        (post.slug !== slug && compactSlug(post.slug.split("-")) !== slug)) return false;
-    const headline = wireTitle(post.title?.rendered);
-    if (reordered) {
-      if (post.slug !== slug || headline.toLowerCase() !== (speaker[2] + " says " + speaker[1]).toLowerCase()) return false;
-    } else if (summary ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
+        (post.slug !== slug && (query.startsWith("slug=") || compactSlug(post.slug.split("-")) !== slug))) return false;
+    if (!matchesHeadline(wireTitle(post.title?.rendered), post.slug)) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;
     const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -260,7 +264,7 @@ const syndicatedReutersCover = async (path, title, load) => {
   return story?.title === text ? story.image : "";
 };
 
-const findCover = async (articleUrl, title, load, canCheckRedirects = () => true) => {
+const findCover = async (articleUrl, title, load, canCheckRedirects = () => true, retryMissing = false) => {
   if (/^https?:\/\/(?:www\.)?timesofisrael\.com\//i.test(articleUrl)) {
     // Unsupported pages and misses must not fall through to the blocked article host.
     const israelPath = timesOfIsraelPath(articleUrl);
@@ -299,6 +303,15 @@ const findCover = async (articleUrl, title, load, canCheckRedirects = () => true
 
   for (const source of shortLinkFeeds) {
     const article = source.articlePath(articleUrl);
+    if (article && source.articlePath === reutersPath && retryMissing) {
+      // Alternate with the official feed when a full headline identifies the exact partner slug.
+      const [, slug, date] = article.match(/\/([a-z0-9-]{40,})-(\d{4}-\d{2}-\d{2})$/) || [];
+      const text = wireTitle(title);
+      if (slug && slug.split("-").length >= 6 && text.length <= 300 && /^[ -~]+$/.test(text) &&
+          wireWords(text).join("-") === slug) {
+        return wirePostCover(slug, date, load, "slug=" + slug, headline => headline === text);
+      }
+    }
     if (article) return shortLinkCover(article, title, load, source, canCheckRedirects);
   }
   return null;

@@ -1415,7 +1415,16 @@ const wsjWorldPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const washingtonTimesPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.washingtontimes.com" || url.username || url.password ||
+      !/^\/news\/\d{4}\/(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\/\d{1,2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.washingtontimes.com/rss/headlines/news/politics/", articlePath: washingtonTimesPath,
+    subreddit: "politics", feedOnly: true, imageHost: "twt-thumbs.washtimes.com", enclosurePath: "/media/image/" },
   { url: "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", articlePath: wsjWorldPath,
     imageHost: "images.wsj.net", feedOnly: true },
   { url: "https://www.sciencenews.org/feed", articlePath: scienceNewsPath, feedOnly: true,
@@ -1540,12 +1549,19 @@ const publisherFeedImages = (xml, feed) => {
   const { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription, atom } = feed;
   const images = new Map();
   // Keep offsets for feeds that wrap their featured image in CDATA.
-  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,
-    (block) => featuredImagePath ? " ".repeat(block.length) : "");
+  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, block => {
+    // The Washington Times wraps both the link and GUID in CDATA.
+    if (articlePath === washingtonTimesPath && block.startsWith("<![CDATA[")) {
+      const value = block.slice(9, -3).trim();
+      return !/[<>]/.test(value) && washingtonTimesPath(value) ? value : "";
+    }
+    return featuredImagePath ? " ".repeat(block.length) : "";
+  });
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath].includes(articlePath) && item.match(/<link\b/gi)?.length !== 1) {
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) &&
+        item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
         const id = articlePath(decodeHtml(value.trim()));
@@ -1559,7 +1575,8 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if ([iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath].includes(articlePath) || feed.url === AP_SPORTS_FEED ||
+    if ([iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) ||
+        feed.url === AP_SPORTS_FEED ||
         feed.url === FRANCE24_AMERICAS_FEED || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
@@ -1567,6 +1584,17 @@ const publisherFeedImages = (xml, feed) => {
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
+      if (articlePath === washingtonTimesPath) {
+        const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
+        const enclosures = item.match(/<enclosure\b[^>]*>/gi);
+        const media = item.match(/<media:content\b[^>]*>/gi);
+        if (item.match(/<guid\b/gi)?.length !== 1 || washingtonTimesPath(decodeHtml(guid?.trim() || "")) !== article ||
+            enclosures?.length !== 1 || media?.length !== 1 || parseAttributes(enclosures[0]).type !== "image/jpeg") continue;
+        const { url, medium, width, height } = parseAttributes(media[0]);
+        const size = image.match(/^https:\/\/twt-thumbs\.washtimes\.com\/media\/image\/\d{4}\/\d{2}\/\d{2}\/[\w.-]+_s(\d+)x(\d+)\.jpg\?[a-f0-9]{40}$/);
+        if (!size || url !== image || medium !== "image" || width !== size[1] || height !== size[2] ||
+            Number(width) <= 320 || !Number(height)) continue;
+      }
       if (articlePath === scienceNewsPath) {
         const enclosures = item.match(/<enclosure\b[^>]*>/gi);
         const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
@@ -1957,14 +1985,15 @@ const imageSource = async (data, options = {}) => {
       const cache = publisherFeedCaches.get(normalizeFetch(options.fetchImpl || fetch));
       return cache?.get(url)?.expiresAt > Date.now();
     };
-    const card = await publisherCards.findCover(articleUrl, data.title, load, canCheckRedirects);
+    const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
+    const retryMissing = lastHour !== null && lastHour % 2 === 0 && !hasUsableThumbnail(data.thumbnail);
+    const card = await publisherCards.findCover(articleUrl, data.title, load, canCheckRedirects, retryMissing);
     if (card !== null) return card;
     for (const feed of SCHEDULED_PUBLISHER_FEEDS) {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
       if (!article) continue;
       // Switch sources on a later completed check without adding a request on a miss.
-      const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
       if ([skyNewsPath, iltaSanomatId, scienceNewsPath].includes(feed.articlePath) &&
           lastHour !== null && lastHour % 2 === 0) break;
       if (feed.articlePath === politicoPath) {

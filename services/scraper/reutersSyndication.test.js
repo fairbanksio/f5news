@@ -39,7 +39,7 @@ function setup({ body = fixture(), expectedPartner = partner, budget = 2, feedSt
     fetchArticleImageImpl: async () => { articles += 1; return ""; },
   };
   return { requests, get articles() { return articles; },
-    resolve: (url = article, headline = title) => imageSource({ sub: "news", url, title: headline }, options) };
+    resolve: (url = article, headline = title, fields = {}) => imageSource({ sub: "news", url, title: headline, ...fields }, options) };
 }
 const expected = [{ url: social, method: "GET" }, { url: partner, method: "GET" }];
 
@@ -163,6 +163,71 @@ function searchPost(changes = {}) {
 function searchRun(posts = [searchPost()], options = {}) {
   return setup({ expectedPartner: searchUrl, body: JSON.stringify(posts), contentType: "application/json", ...options });
 }
+
+const retrySlug = "example-council-approved-library-funding-report-says";
+const retryTitle = "Example council approved library funding, report says";
+const retryArticle = `https://www.reuters.com/legal/government/${retrySlug}-2026-12-28/`;
+const retryPartner = `https://wzuu.com/2026/12/28/${retrySlug}/`;
+const retryUrl = `https://wzuu.com/wp-json/wp/v2/posts?slug=${retrySlug}&per_page=2`;
+const retryImage = "https://storage.googleapis.com/media.mwcradio.com/mimesis/2026-12/28/2026-12-28T164818Z_1_LYNXMPEMBR001_RTROPTP_3_EXAMPLE-COUNCIL.JPG";
+const retryFields = { thumbnailQualityCheckedAt: new Date("2026-12-28T10:12:00-08:00"), thumbnail: "" };
+const retryRequest = [{ url: retryUrl, method: "GET" }];
+
+const retryPost = (changes = {}) => searchPost({
+  date: "2026-12-28T11:48:00", date_gmt: "2026-12-28T16:48:18",
+  slug: retrySlug, link: retryPartner, title: { rendered: retryTitle }, featured_media: 0,
+  content: { rendered: "<p>By Example Reporter</p>\n<p>WASHINGTON, Dec 28 (Reuters) - Details.</p>" },
+  meta: { _thumbnail_url: retryImage },
+  ...changes,
+});
+
+test("Reuters retries an exact missing cover with one cached WZUU JSON request", async () => {
+  const run = searchRun([retryPost()], { expectedPartner: retryUrl, budget: 1 });
+  assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), retryImage);
+  assert.equal(await run.resolve(retryArticle, retryTitle, { ...retryFields, thumbnail: undefined }), retryImage);
+  assert.deepEqual(run.requests, retryRequest);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters exact missing-cover retries do not fall back after rejection or denied budget", async () => {
+  const invalid = [
+    { title: { rendered: retryTitle + " today" } },
+    { slug: retrySlug.replace("-library-", "-for-library-"), link: retryPartner.replace("-library-", "-for-library-") },
+    { author: 123 },
+    { content: { rendered: "<p>WASHINGTON, Dec 28 - Details.</p>" } },
+    { date_gmt: "2026-12-27T16:48:18" },
+    { link: retryPartner.replace("/28/", "/27/") },
+    { meta: { _thumbnail_url: retryImage + "?unexpected=1" } },
+  ];
+  for (const [posts, options] of [
+    ...invalid.map(changes => [[retryPost(changes)], {}]),
+    [[retryPost(), retryPost({ id: 67890 })], {}],
+    [[], {}], [[], { body: "invalid" }], [[], { status: 302, location: retryPartner }],
+    [[retryPost()], { budget: 0 }],
+  ]) {
+    const run = searchRun(posts, { expectedPartner: retryUrl, ...options });
+    assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), "");
+    assert.deepEqual(run.requests, options.budget === 0 ? [] : retryRequest);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters keeps prior routes outside exact blank-cover retries on even checked hours", async () => {
+  for (const fields of [
+    {},
+    { thumbnailQualityCheckedAt: null },
+    { thumbnailQualityCheckedAt: "invalid" },
+    { thumbnailQualityCheckedAt: new Date("2026-12-28T09:12:00-08:00") },
+    { ...retryFields, thumbnail: "https://external-preview.redd.it/example.jpg?width=140" },
+  ]) {
+    const run = setup();
+    assert.equal(await run.resolve(article, title, fields), image);
+    assert.deepEqual(run.requests, expected);
+  }
+  const run = searchRun();
+  assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle, retryFields), image);
+  assert.deepEqual(run.requests.map(r => r.url), [social, searchUrl]);
+});
 
 test("Reuters finds one rewritten wire headline by original slug and caches the JSON search", async () => {
   const run = searchRun([searchPost({ date_gmt: "2025-12-18T03:06:58" }), searchPost()]);
