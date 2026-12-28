@@ -95,11 +95,13 @@ test("Politico denied publisher budgets make no requests", async () => {
 const sectionCheck = { url: article, thumbnailQualityCheckedAt: new Date("2026-12-21T01:05:00Z") };
 const technologyFeed = "https://rss.politico.com/technology.xml";
 const tradeFeed = "https://rss.politico.com/trade.xml";
+const congressFeed = "https://rss.politico.com/congress.xml";
 const tradeArticle = article.replace("sample-story", "trade-talks-resume");
 const tariffArticle = article.replace("sample-story-01234567", "lawmakers-debate-tariff-01234568");
 const tariffsArticle = article.replace("sample-story-01234567", "lawmakers-debate-tariffs-01234569");
 const aiArticle = article.replace("sample-story", "lawmakers-debate-ai-rules");
 const artificialIntelligenceArticle = article.replace("sample-story-01234567", "artificial-intelligence-hearing-01234568");
+const congressArticle = article.replace("sample-story", "congress-returns");
 const png = cover.replace("sample.jpg", "illustration.png");
 const getty = cover.replace("sample.jpg", "https-delivery-gettyimages.com/downloads/123456");
 const credited = media(getty, getty, "application/octet-stream").replace("<media:thumbnail",
@@ -215,13 +217,64 @@ test("Politico Politics trade retries rotate through Politics News and White Hou
   assert.deepEqual(requests, ["https://rss.politico.com/politics-news.xml", feed, technologyFeed]);
 });
 
-test("Politico keeps unrelated articles on their existing feeds", async () => {
-  const saidArticle = article.replace("sample-story", "governor-said-so");
-  const unrelatedTradeArticle = article.replace("sample-story", "traders-enter-duty-free-zone");
+test("Politico Politics Congress articles share one exact-path Congress feed request", async () => {
+  const otherCongressArticles = [
+    "senate-votes", "states-debate-medicaid-funding", "house-democrats-meet",
+    "house-republicans-meet", "house-gop-meets",
+  ].map(slug => article.replace("sample-story", slug));
+  const genericArticle = article.replace("sample-story", "senate-hearing");
+  const requests = [];
+  let charges = 0;
+  const options = {
+    ...optionsFor(async url => {
+      requests.push(url);
+      return response([congressArticle, ...otherCongressArticles].map(url => item(url)).join("") +
+        item(genericArticle, media(cover.replace("sample.jpg", "politico-cms-shared-graphic-1120x629.jpg"))));
+    }),
+    takePublisherRequest: () => ++charges <= 1,
+  };
+  const query = { url: congressArticle, sub: "politics" };
+  const hits = await Promise.all([
+    imageSource({ ...query, url: congressArticle + "?ref=share" }, options),
+    imageSource({ ...query, thumbnailQualityCheckedAt: new Date("2026-12-21T03:05:00Z") }, options),
+    ...otherCongressArticles.map(url => imageSource({ ...query, url }, options)),
+  ]);
+  assert.deepEqual(hits, Array(7).fill(cover));
+  assert.equal(await imageSource({ ...query, url: congressArticle.replace("01234567", "01234568") }, options), "");
+  assert.equal(await imageSource({ ...query, url: genericArticle }, options), "");
+  assert.deepEqual(requests, [congressFeed]);
+  assert.equal(charges, 1);
+});
+
+test("Politico Politics Congress retries rotate through Politics News and White House and keep AI and Trade precedence", async () => {
+  const aiTradeCongressArticle = article.replace("sample-story", "senate-ai-trade-talks");
+  const tradeCongressArticle = article.replace("sample-story", "senate-trade-talks");
   const requests = [];
   const options = optionsFor(async url => {
     requests.push(url);
-    return response(item(aiArticle) + item(saidArticle) + item(tradeArticle) + item(unrelatedTradeArticle));
+    return response(item(congressArticle) + item(aiTradeCongressArticle) + item(tradeCongressArticle));
+  });
+  const query = { url: congressArticle, sub: "politics" };
+  assert.equal(await imageSource({ ...sectionCheck, ...query }, options), cover);
+  assert.equal(await imageSource({
+    ...query, thumbnailQualityCheckedAt: new Date("2026-12-21T02:00:00Z"),
+  }, options), cover);
+  assert.equal(await imageSource({ ...query, url: aiTradeCongressArticle }, options), cover);
+  assert.equal(await imageSource({ ...query, url: tradeCongressArticle }, options), cover);
+  assert.deepEqual(requests, ["https://rss.politico.com/politics-news.xml", feed, technologyFeed, tradeFeed]);
+});
+
+test("Politico keeps unrelated articles on their existing feeds", async () => {
+  const saidArticle = article.replace("sample-story", "governor-said-so");
+  const unrelatedTradeArticle = article.replace("sample-story", "traders-enter-duty-free-zone");
+  const unrelatedCongressArticle = article.replace("sample-story", "candidates-attend-congressional-forum");
+  const whiteHouseArticle = article.replace("sample-story", "white-house-democrats-meet");
+  const requests = [];
+  const options = optionsFor(async url => {
+    requests.push(url);
+    return response([
+      aiArticle, saidArticle, tradeArticle, unrelatedTradeArticle, congressArticle, unrelatedCongressArticle, whiteHouseArticle,
+    ].map(url => item(url)).join(""));
   });
   assert.equal(await imageSource({ ...sectionCheck, url: aiArticle, sub: "news" }, options), cover);
   const saidQuery = { url: saidArticle, sub: "politics", title: "Governor Said So About AI" };
@@ -230,6 +283,11 @@ test("Politico keeps unrelated articles on their existing feeds", async () => {
   assert.equal(await imageSource({
     url: unrelatedTradeArticle + "?topic=tariff", sub: "politics", title: "Trade and Tariffs",
   }, options), cover);
+  assert.equal(await imageSource({
+    url: unrelatedCongressArticle + "?topic=senate", sub: "politics", title: "Senate and Congress",
+  }, options), cover);
+  assert.equal(await imageSource({ url: whiteHouseArticle, sub: "politics" }, options), cover);
+  assert.equal(await imageSource({ ...sectionCheck, url: congressArticle, sub: "news" }, options), cover);
   assert.equal(await imageSource({ ...sectionCheck, ...saidQuery }, options), cover);
   assert.deepEqual(requests, [feed, "https://rss.politico.com/politics-news.xml"]);
 });
@@ -244,6 +302,7 @@ test("Politico section feeds stop on budget denial or throttling", async () => {
     { ...sectionCheck, sub: "politics" },
     { url: aiArticle, sub: "politics" },
     { url: tradeArticle, sub: "politics" },
+    { url: congressArticle, sub: "politics" },
   ];
   for (const query of queries) {
     assert.equal(await imageSource(query, { ...options, takePublisherRequest: () => false }), "");
@@ -252,7 +311,7 @@ test("Politico section feeds stop on budget denial or throttling", async () => {
   for (const query of queries) {
     assert.equal(await imageSource(query, options), "");
   }
-  assert.deepEqual(requests, ["https://rss.politico.com/politics-news.xml", technologyFeed, tradeFeed]);
+  assert.deepEqual(requests, ["https://rss.politico.com/politics-news.xml", technologyFeed, tradeFeed, congressFeed]);
 });
 
 test("Politico rejects unverified binary assets and mismatched graphics", async () => {
