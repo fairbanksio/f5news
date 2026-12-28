@@ -1263,6 +1263,41 @@ test("scheduled BBC repairs share lookup and image limits across both BBC hosts"
   assert.equal(posts[2].thumbnailQualityCheckedAt, undefined);
 });
 
+test("scheduled World News replaces the CNN breaking news graphic only with a measured article photo", async () => {
+  const url = "https://www.cnn.com/2026/12/11/politics/example-story";
+  const graphic = "https://media.cnn.com/api/v1/images/stellar/prod/150325082132-social-gfx-breaking-news.jpg";
+  const photo = "https://media.cnn.com/api/v1/images/stellar/prod/example.jpg?c=original";
+  const rss = `<rss><channel><item><link>${url}</link><media:content medium="image" width="1600" url="${graphic}"/></item></channel></rss>`;
+  const html = `<meta property="og:image" content="${graphic}?c=16x9&amp;q=w_800,c_fill">
+    <script type="application/ld+json">[{"@type":"NewsArticle","image":[
+      {"contentUrl":"${graphic}?c=original","width":"1600"},{"contentUrl":"${photo}","width":"1200"}
+    ]}]</script>`;
+  for (const width of [1200, 320, null]) {
+    const stored = record({ sub: "worldnews", domain: "cnn.com", url,
+      thumbnail: graphic + "?c=original", thumbnailMeasuredWidth: 1600 });
+    const requests = [];
+    const probes = [];
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: { ...stored } }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored]), now: () => now, logger,
+      imageSourceImpl: (post, options) => imageSource(post, {
+        ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: async target => {
+          requests.push(target);
+          return { ok: true, status: 200, headers: new Headers({ "content-type": target === url ? "text/html" : "application/rss+xml" }),
+            text: async () => target === url ? html : rss };
+        },
+      }),
+      fetchImageWidthImpl: async image => { probes.push(image); return width; },
+    });
+    await handler({ subreddit: "worldnews", scheduled: true });
+    assert.deepEqual(requests, ["https://feeds.cnn.com/feed/faurecia/all.rss", url]);
+    assert.deepEqual(probes, [photo]);
+    assert.equal(stored.thumbnail, width > 320 ? photo : graphic + "?c=original");
+    assert.equal(stored.thumbnailMeasuredWidth, width > 320 ? width : 1600);
+  }
+});
+
 const whmiSlug = "example-officials-review-council-funding";
 const whmiUrl = `https://www.whmi.com/news/fox/${whmiSlug}`;
 const whmiFoxUrl = `https://www.foxnews.com/us/${whmiSlug}`;
