@@ -80,7 +80,7 @@ for (const { name, article, handle, shortHost, did, sub } of [
       fetchArticleImageImpl: async () => { articles += 1; return ""; },
     };
     return { requests, get articles() { return articles; },
-      resolve: (url = article, headline = title) => imageSource({ sub, url, title: headline }, options) };
+      resolve: (url = article, headline = title, post = {}) => imageSource({ ...post, sub, url, title: headline }, options) };
   }
   const expected = [{ url: social, method: "GET" }, { url: short, method: "HEAD" }];
 
@@ -168,6 +168,16 @@ for (const { name, article, handle, shortHost, did, sub } of [
       entry.post.embed.external.thumb = thumb.replace(cid, alternateCid);
       return entry;
     };
+
+    test("Reuters prefers the official card on an even-hour retry of a blank cover", async () => {
+      const run = setup({ feed: [first()], budget: 2, trackBudget: true, location: story });
+      const cover = await run.resolve(story, original, {
+        thumbnail: null, thumbnailQualityCheckedAt: new Date("2026-12-18T10:12:00-08:00"),
+      });
+      assert.deepEqual(run.requests, expected);
+      assert.equal(cover, thumb);
+      assert.equal(run.articles, 0);
+    });
 
     test("Reuters checks the first exact original title through two cached redirects", async () => {
       const run = setup({ feed: [first(), second()], budget: 3, trackBudget: true, location: intermediary, finalLocation: story + "?source=fixture" });
