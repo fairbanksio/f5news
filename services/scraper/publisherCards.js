@@ -184,19 +184,23 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
   const original = slug.split("-");
   const summary = title.length > 180 || /[^ -~]/.test(title);
   const shared = [...new Set(original.filter(word => word.length >= 5 && words.includes(word)))];
-  if (original.length < 6 || (!summary && original[0] !== words[0]) || shared.length < 2 ||
-      words.filter(word => word.length >= 4 && !original.includes(word)).length < 2) return "";
+  if (original.length < 6 || shared.length < 2) return "";
+  // A wire update can move the speaker from the end of the headline to the front.
+  const speaker = !summary && /^(.+), says ([a-z]+(?: [a-z]+){0,3})$/i.exec(title);
+  const reordered = speaker && slug.startsWith(wireWords(speaker[2]).join("-") + "-says-");
+  if (!reordered && ((!summary && original[0] !== words[0]) ||
+      words.filter(word => word.length >= 4 && !original.includes(word)).length < 2)) return "";
 
   // A summary may differ from the wire headline. Limit broad searches to the partner's local dates.
-  let query = encodeURIComponent(title);
+  let query = reordered ? "slug=" + slug : "search=" + encodeURIComponent(title);
   if (summary) {
     const published = Date.parse(date);
     if (!Number.isFinite(published)) return "";
     const midnight = offset => new Date(published + offset * 86400000).toISOString().slice(0, 19);
-    query = encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
+    query = "search=" + encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
   }
   const posts = await load({
-    url: "https://wzuu.com/wp-json/wp/v2/posts?search=" + query + "&per_page=2",
+    url: "https://wzuu.com/wp-json/wp/v2/posts?" + query + "&per_page=2",
     json: true, parse: JSON.parse,
   });
   if (!Array.isArray(posts)) return "";
@@ -207,7 +211,9 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
         (post.slug !== slug && compactSlug(post.slug.split("-")) !== slug)) return false;
     const headline = wireTitle(post.title?.rendered);
-    if (summary ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
+    if (reordered) {
+      if (post.slug !== slug || headline.toLowerCase() !== (speaker[2] + " says " + speaker[1]).toLowerCase()) return false;
+    } else if (summary ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;
     const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -254,7 +260,7 @@ const syndicatedReutersCover = async (path, title, load) => {
   return story?.title === text ? story.image : "";
 };
 
-const findCover = async (articleUrl, title, load) => {
+const findCover = async (articleUrl, title, load, canCheckRedirects = () => true) => {
   if (/^https?:\/\/(?:www\.)?timesofisrael\.com\//i.test(articleUrl)) {
     // Unsupported pages and misses must not fall through to the blocked article host.
     const israelPath = timesOfIsraelPath(articleUrl);
@@ -293,23 +299,35 @@ const findCover = async (articleUrl, title, load) => {
 
   for (const source of shortLinkFeeds) {
     const article = source.articlePath(articleUrl);
-    if (article) return shortLinkCover(article, title, load, source);
+    if (article) return shortLinkCover(article, title, load, source, canCheckRedirects);
   }
   return null;
 };
 
-const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }) => {
+const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects) => {
   const cards = await load(feed);
   const matches = cards?.filter(({ original, card }) =>
     typeof card.uri === "string" && shortLink.test(card.uri) &&
     original.uri === card.uri && (![associatedPress, americanProgress].includes(feed) || original.title === card.title) &&
     matchesTitle(title, card.title, feed));
-  if (articlePath === reutersPath && matches?.length === 0) return syndicatedReutersCover(article, title, load);
-  if (matches?.length !== 1) return "";
-  const { uri, thumb } = matches[0].card;
-  if ([bloomberg, associatedPress, miamiHerald, americanProgress].includes(feed) &&
+  let match = matches?.length === 1 ? matches[0] : null;
+  if (articlePath === reutersPath && matches?.length === 0) {
+    // The original headline can survive in the slug. Verify only the newest matching post's destination.
+    const slug = article.split("/").pop().replace(/-\d{4}-\d{2}-\d{2}$/, "");
+    if (slug.length >= 40 && slug.split("-").length >= 6) {
+      match = cards.find(({ original, card }) => shortLink.test(card.uri) && original.uri === card.uri &&
+        original.title === card.title && wireWords(wireTitle(card.title)).join("-") === slug);
+    }
+    if (!match || !canCheckRedirects(match.card.uri)) return syndicatedReutersCover(article, title, load);
+  }
+  if (!match) return "";
+  const { uri, thumb } = match.card;
+  if ((articlePath === reutersPath || [bloomberg, associatedPress, miamiHerald, americanProgress].includes(feed)) &&
       cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
-  const destination = await load({ url: uri, redirectOnly: true });
+  let destination = await load({ url: uri, redirectOnly: true });
+  if (articlePath === reutersPath && match.original.title === match.card.title && /^https:\/\/trib\.al\/[a-zA-Z0-9]+$/.test(destination)) {
+    destination = await load({ url: destination, redirectOnly: true });
+  }
   return articlePath(destination) === article && !URL.parse(destination).hash ? thumb : "";
 };
 

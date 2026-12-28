@@ -313,7 +313,7 @@ const dependencyFailed = (diagnostics) => diagnostics.failures.some((failure) =>
   ["http_status", "request_timeout", "empty_response", "body_read_error", "body_read_timeout", "fetch_error", "redirect_missing_location", "too_many_redirects"].includes(failure.reason)
 );
 
-const resolvePostImage = async (post, subreddit, operation, metrics, imageSourceImpl, logger, secrets = [], { deadline, job, publisherOnly = false, takePublisherRequest, onCbcImage } = {}) => {
+const resolvePostImage = async (post, subreddit, operation, metrics, imageSourceImpl, logger, secrets = [], { deadline, job, publisherOnly = false, takePublisherRequest, remainingPublisherRequests, onCbcImage } = {}) => {
   if (deadline && deadline - Date.now() < 6000) {
     if (job) job.optionalImagesDeferred = true;
     return "";
@@ -340,7 +340,7 @@ const resolvePostImage = async (post, subreddit, operation, metrics, imageSource
     thumbnail = await imageSourceImpl(post, { ...diagnostics.options, preferArticleImage: operation === "scrape" || isSmallRedditThumbnail(post.thumbnail),
       ...(deadline ? { timeoutMs: publisherOnly ? 2000 : 1000, maxTransientRetries: 0, maxRedirects: 1 } : {}),
       ...(publisherOnly ? { publisherOnly } : {}),
-      ...(takePublisherRequest ? { allowRssFallback: false, takePublisherRequest, onCbcImage } : {}) });
+      ...(takePublisherRequest ? { allowRssFallback: false, takePublisherRequest, remainingPublisherRequests, onCbcImage } : {}) });
   } catch (error) {
     resolutionError = error;
     if (publisherOnly) thumbnail = "";
@@ -478,7 +478,10 @@ const backfillMissingPostImages = async (
     if (bbcAsset && !cachedPhoto) return;
     const source = cachedPhoto ? () => cachedPhoto : imageSourceImpl;
     const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, source, logger, redactionValues, {
-      deadline, job, publisherOnly, takePublisherRequest, onCbcImage: (url, source) => { cbcImage = { url, source }; },
+      deadline, job, publisherOnly, takePublisherRequest,
+      remainingPublisherRequests: publisherRequestBudget && (() =>
+        Math.min(publisherRequestBudget.remaining, publisherRequestBudget.perPublisher - publisher.lookups)),
+      onCbcImage: (url, source) => { cbcImage = { url, source }; },
     });
     if (deferred) return;
     if (qualityCheck || publisherOnly) {
