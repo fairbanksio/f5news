@@ -37,17 +37,22 @@ const model = (posts) => ({
     const cutoff = fields.$set.inFeedWindow.$and[0].$gt[1];
     const upgradePattern = fields.$set.bbcUpgrade.$regexMatch.regex;
     const upgrade = post => Number(new RegExp(upgradePattern).test(post.thumbnail || ""));
+    const [idField, expiringIds] = fields.$set.expiringMissing.$in;
+    assert.equal(idField, "$_id");
+    assert.ok(Array.isArray(expiringIds));
+    const expiring = post => Number(expiringIds.includes(post._id));
     assert.deepEqual(fields.$set, {
       bbcUpgrade: { $regexMatch: { input: { $ifNull: ["$thumbnail", ""] }, regex: upgradePattern } },
+      expiringMissing: { $in: ["$_id", expiringIds] },
       inFeedWindow: { $and: [{ $gt: ["$created_utc", cutoff] }, { $gt: ["$upvoteCount", 5] }] },
       coverWaitSince: { $ifNull: ["$thumbnailQualityCheckedAt", { $toDate: { $multiply: ["$created_utc", 1000] } }] },
     });
-    assert.deepEqual(order, { $sort: { bbcUpgrade: 1, inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } });
-    assert.deepEqual(unset, { $unset: ["bbcUpgrade", "inFeedWindow", "coverWaitSince"] });
+    assert.deepEqual(order, { $sort: { bbcUpgrade: 1, expiringMissing: -1, inFeedWindow: -1, coverWaitSince: 1, created_utc: 1, _id: 1 } });
+    assert.deepEqual(unset, { $unset: ["bbcUpgrade", "expiringMissing", "inFeedWindow", "coverWaitSince"] });
     const priority = post => Number(post.created_utc > cutoff && post.upvoteCount > 5);
     const waitSince = (post) => post.thumbnailQualityCheckedAt?.getTime() ?? post.created_utc * 1000;
     const selected = posts.filter((post) => matches(post, match.$match))
-      .sort((a, b) => upgrade(a) - upgrade(b) || priority(b) - priority(a) || waitSince(a) - waitSince(b) ||
+      .sort((a, b) => upgrade(a) - upgrade(b) || expiring(b) - expiring(a) || priority(b) - priority(a) || waitSince(a) - waitSince(b) ||
         a.created_utc - b.created_utc || String(a._id).localeCompare(String(b._id)))
       .slice(0, limit.$limit);
     return {
@@ -58,8 +63,15 @@ const model = (posts) => ({
       },
     };
   },
-  find(filter) {
+  find(filter, projection, options) {
     let selected = posts.filter((post) => matches(post, filter));
+    if (projection?._id === 1) {
+      assert.deepEqual(projection, { _id: 1, created_utc: 1, thumbnail: 1 });
+      assert.deepEqual(options, { lean: true, sort: { upvoteCount: -1, created_utc: 1 }, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 });
+      assert.deepEqual(filter.upvoteCount, { $gt: 5 });
+      return Promise.resolve(selected.sort((a, b) => b.upvoteCount - a.upvoteCount || a.created_utc - b.created_utc)
+        .slice(0, options.limit).map(({ _id, created_utc, thumbnail }) => ({ _id, created_utc, thumbnail })));
+    }
     return {
       sort(order) {
         selected.sort((a, b) => order.created_utc * (a.created_utc - b.created_utc) ||
@@ -493,6 +505,91 @@ test("scheduled Politics retries a nearly due cover once before it leaves the ei
   await handler(event);
   assert.deepEqual(attempts, ["nearly-due", "too-early"]);
   assert.equal(posts[0].thumbnailQualityCheckedAt.getTime(), started.getTime());
+});
+
+test("scheduled Politics prioritizes expiring visible blanks and retries only after the minimum wait", async () => {
+  let current = now;
+  const seconds = now.getTime() / 1000;
+  const priorCheck = new Date(now.getTime() - 30 * 60_000 + 59_999);
+  const expiring = overrides => record({ thumbnail: null, created_utc: seconds - 215 * 60,
+    upvoteCount: 30, thumbnailQualityCheckedAt: priorCheck, ...overrides });
+  const blank = expiring({ _id: "blank" });
+  const normal = record({ _id: "normal", created_utc: seconds - 60 * 60, upvoteCount: 90 });
+  const posts = [blank, normal,
+    expiring({ _id: "too-recent", thumbnailQualityCheckedAt: new Date(priorCheck.getTime() + 1) }),
+    expiring({ _id: "rank-21", upvoteCount: 6 }),
+    expiring({ _id: "low-votes", upvoteCount: 5 }),
+    expiring({ _id: "not-expiring", created_utc: seconds - 180 * 60 }),
+    expiring({ _id: "out-of-window", created_utc: seconds - 241 * 60 }),
+    expiring({ _id: "small", thumbnail: small }),
+    expiring({ _id: "generic", url: "https://www.cnn.com/example",
+      thumbnail: "https://media.cnn.com/api/v1/images/stellar/prod/150325082132-social-gfx-breaking-news.jpg?c=original" }),
+    ...Array.from({ length: 14 }, (_, index) => record({ _id: `covered-${index}`, thumbnail: large, upvoteCount: 80 })),
+  ];
+  const attempts = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: { ...normal, ups: 90 } }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => current, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) => {
+      assert.equal(takePublisherRequest(), true);
+      attempts.push(post._id);
+      return "";
+    },
+  });
+  const event = { subreddit: "politics", scheduled: true };
+  await handler(event);
+  assert.deepEqual(attempts, ["blank", "normal"]);
+  assert.equal(blank.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  current = new Date(now.getTime() + 15 * 60_000);
+  await handler(event);
+  assert.deepEqual(attempts, ["blank", "normal", "too-recent"]);
+  current = new Date(now.getTime() + 30 * 60_000);
+  await handler(event);
+  assert.equal(attempts.filter(id => id === "blank").length, 1);
+});
+
+test("scheduled Politics prioritizes a placeholder before the eight-hour window shrinks", async () => {
+  const beforeShrink = new Date("2026-11-06T10:45:00.000Z");
+  const fresh = record({ _id: "fresh", created_utc: beforeShrink.getTime() / 1000 - 30 * 60, thumbnail: undefined, upvoteCount: 40 });
+  const expiring = record({ _id: "expiring", created_utc: beforeShrink.getTime() / 1000 - 5 * 3600,
+    thumbnail: "default", upvoteCount: 30, thumbnailQualityCheckedAt: new Date(beforeShrink.getTime() - 31 * 60_000) });
+  const attempts = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: { ...fresh, ups: 40 } }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model([fresh, expiring]), now: () => beforeShrink, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) => {
+      assert.equal(takePublisherRequest(), true);
+      attempts.push(post._id);
+      return "";
+    },
+  });
+  await handler({ subreddit: "politics", scheduled: true });
+  assert.deepEqual(attempts, ["expiring", "fresh"]);
+});
+
+test("a deferred expiring cover keeps its retry for the next Politics run", async () => {
+  let current = now;
+  const lastCheck = new Date(now.getTime() - 35 * 60_000);
+  const posts = Array.from({ length: 4 }, (_, index) => record({
+    _id: String(index), url: `https://publisher.example/${index}`, upvoteCount: 30, thumbnail: undefined,
+    created_utc: now.getTime() / 1000 - 215 * 60 + index, thumbnailQualityCheckedAt: lastCheck,
+  }));
+  const attempts = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => Object.assign([{ data: { ...posts[0], ups: 30 } }], { risingNavigations: 1 }),
+    mongooseClient: { connect: async () => {} }, newPostModel: model(posts), now: () => current, logger,
+    imageSourceImpl: async (post, { takePublisherRequest }) => {
+      if (takePublisherRequest()) attempts.push(post._id);
+      return "";
+    },
+  });
+  const event = { subreddit: "politics", scheduled: true };
+  await handler(event);
+  assert.deepEqual(attempts, ["0", "1", "2"]);
+  assert.equal(posts[3].thumbnailQualityCheckedAt, lastCheck);
+  current = new Date(now.getTime() + 15 * 60_000);
+  await handler(event);
+  assert.deepEqual(attempts, ["0", "1", "2", "3"]);
 });
 
 test("scheduled retries yield to ABC stories that have waited longer without a check", async () => {
