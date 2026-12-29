@@ -384,6 +384,25 @@ const creditedPost = searchPost({
   content: { rendered: "<p>By Example Reporter</p>\n<p>EXAMPLE, Dec 18 (Reuters) - Details.</p>" },
 });
 
+test("Reuters varies a long revised headline search only on a missing cover retry", async () => {
+  const headline = rewrittenTitle + " after a regional vote";
+  const post = searchPost({ title: { rendered: headline } });
+  const initial = searchUrl.replace(encodeURIComponent(rewrittenTitle), encodeURIComponent(headline));
+  const wrongSlug = partnerSlug + "-today";
+  for (const [fields, expectedPartner, posts, result] of [
+    [{}, initial, [post], image],
+    [retryFields, termsUrl, [post], image],
+    [retryFields, termsUrl, [searchPost()], ""],
+    [retryFields, termsUrl, [{ ...post, slug: wrongSlug, link: post.link.replace(partnerSlug, wrongSlug) }], ""],
+    [retryFields, termsUrl, [post, post], ""],
+  ]) {
+    const run = searchRun(posts, { expectedPartner });
+    assert.equal(await run.resolve(rewrittenArticle, headline, fields), result);
+    assert.deepEqual(run.requests.map(request => request.url), [social, expectedPartner]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 test("Reuters uses shared terms for long summaries and verifies the full dated partner slug", async () => {
   const run = searchRun([creditedPost], { expectedPartner: termsUrl });
   assert.ok(summary.length > 180);

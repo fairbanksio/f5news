@@ -188,7 +188,7 @@ const wireClauseEndings = title => {
   return endings.map(pair => pair.join(" ")).join(",");
 };
 
-const updatedReutersCover = async (slug, date, title, words, load) => {
+const updatedReutersCover = async (slug, date, title, words, load, retryMissing) => {
   const original = slug.split("-");
   const summary = title.length > 180 || /[^ -~]/.test(title);
   const shared = [...new Set(original.filter(word => word.length >= 5 && words.includes(word)))];
@@ -206,7 +206,9 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
   const truncated = !summary && !changedLead && !reordered && slug.length >= 70 &&
     tail.every(word => word.length >= 5) && words.some((word, i) => word === tail[0] && words[i + 1] === tail[1]);
   let query = reordered ? "slug=" + slug : "search=" + encodeURIComponent(title);
-  if (summary || changedLead || truncated) {
+  // Vary a long search on an existing blank-cover retry. Still require the full revised headline.
+  const retryLongTitle = retryMissing && !reordered && words.length >= 10;
+  if (summary || changedLead || truncated || retryLongTitle) {
     const terms = truncated ? tail : shared.slice(0, 2);
     const published = Date.parse(date);
     if (!Number.isFinite(published)) return "";
@@ -271,7 +273,7 @@ const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   const matchesSlug = [full, compact].some(value => value === slug ||
     (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug));
   if (!matchesSlug && compactSlug(words.filter(word => word !== "from")) !== slug) {
-    return updatedReutersCover(slug, date, text, words, load);
+    return updatedReutersCover(slug, date, text, words, load, retryMissing);
   }
 
   const url = "https://wzuu.com/" + date.replaceAll("-", "/") + "/" + full + "/";
