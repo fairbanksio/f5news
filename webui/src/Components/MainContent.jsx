@@ -253,7 +253,7 @@ const PostView = () => {
 
   return (
     <Container maxW={maxW} mt={16} pl={padding} pr={padding}>
-      <ServiceNotice />
+      {import.meta.env.VITE_SHOW_REDDIT_ACCESS_NOTICE === 'true' && <ServiceNotice />}
       {error.show ? (
         <Box>
           <Alert.Root status={error.level}>

@@ -6,6 +6,7 @@ import politicoCoverSrc from '../assets/politico-cover.jpg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
 import cspanCoverSrc from '../assets/cspan-cover.webp';
+import laTimesLogoSrc from '../assets/la-times-logo.png';
 import newsdayLogoSrc from '../assets/newsday-logo.jpg';
 import apNewsCoverSrc from '../assets/ap-news-cover.png';
 import { fireEvent, screen } from '@testing-library/react';
@@ -245,6 +246,7 @@ describe.each([
   ['Reuters', 'reuters.com', reutersLogoSrc],
   ['CNN', 'cnn.com', cnnLogoSrc, false],
   ['C-SPAN', 'c-span.org', cspanCoverSrc, false],
+  ['Los Angeles Times', 'latimes.com', laTimesLogoSrc],
   ['Newsday', 'newsday.com', newsdayLogoSrc, false],
 ])('%s image fallback', (label, domain, logo, isLogo = true) => {
   const publisherPost = { ...post, domain, url: `https://www.${domain}/story` };
@@ -283,6 +285,28 @@ describe.each([
     expect(image).toHaveAttribute('src', logo);
     rerender(<PostCard post={{ ...publisherPost, thumbnail: null }} elId={0} />);
     expect(screen.getByRole('img')).toHaveAttribute('src', logo);
+  });
+});
+
+describe('Los Angeles Times image fallback', () => {
+  test.each(['latimes.com', 'enewspaper.latimes.com'])('uses the bundled image for %s without a cover', hostname => {
+    render(<PostCard post={{ ...post, url: `https://${hostname}/story`, thumbnail: null }} elId={0} />);
+    expect(screen.getByRole('img', { name: 'Los Angeles Times' })).toHaveAttribute('src', laTimesLogoSrc);
+  });
+
+  test('keeps a working 140 px article photo', () => {
+    const thumbnail = 'https://example.com/photo.jpg?width=140';
+    render(<PostCard post={{ ...post, url: 'https://www.latimes.com/story', thumbnail }} elId={0} />);
+    const image = screen.getByRole('img');
+    expect(image).toHaveAttribute('src', thumbnail);
+    Object.defineProperties(image, { naturalWidth: { value: 140 }, naturalHeight: { value: 90 } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', thumbnail);
+  });
+
+  test.each(['example.com', 'notlatimes.com', 'latimes.com.example.com'])('uses the generic placeholder for %s', hostname => {
+    render(<PostCard post={{ ...post, domain: 'latimes.com', url: `https://${hostname}/story`, thumbnail: null }} elId={0} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', placeholderSrc);
   });
 });
 
