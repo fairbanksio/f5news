@@ -425,3 +425,71 @@ test("Reuters uses a dated partner search for Unicode summaries", async () => {
   assert.deepEqual(run.requests.map(r => r.url), [social, termsUrl]);
   assert.equal(run.articles, 0);
 });
+
+const changedLeadSlug = "directors-library-trustees-review-budget-delays-ahead-vote";
+const changedLeadArticle = `https://www.reuters.com/world/example/${changedLeadSlug}-2026-12-18/`;
+const changedLeadTitle = "Mayor says library faces budget delays, cites equipment failure";
+const changedLeadPartnerSlug = changedLeadSlug.replace("directors-", "directors-of-");
+const changedLeadPartnerTitle = "Library board confirms budget delays, blames equipment failure";
+const changedLeadUrl = "https://wzuu.com/wp-json/wp/v2/posts?search=library%20budget&after=2026-12-17T00:00:00&before=2026-12-19T00:00:00&per_page=2";
+const changedLeadImage = image.replace("T120000Z", "T030658Z");
+const changedLeadLink = slug => `https://wzuu.com/2026/12/17/${slug}/`;
+const changedLeadPost = searchPost({
+  slug: changedLeadPartnerSlug, link: changedLeadLink(changedLeadPartnerSlug),
+  title: { rendered: changedLeadPartnerTitle }, meta: { _thumbnail_url: changedLeadImage },
+});
+
+test("Reuters checks a changed lead with matching clause endings and caches the dated wire lookup", async () => {
+  const run = searchRun([changedLeadPost], { expectedPartner: changedLeadUrl, budget: 2 });
+  assert.equal(await run.resolve(changedLeadArticle, changedLeadTitle), changedLeadImage);
+  assert.equal(await run.resolve(changedLeadArticle, changedLeadTitle), changedLeadImage);
+  assert.deepEqual(run.requests.map(request => request.url), [social, changedLeadUrl]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters rejects a changed lead without the complete credited permalink, corroborating headline, and dated photo", async () => {
+  const differentSlug = changedLeadPartnerSlug + "-later";
+  const invalid = [
+    { slug: differentSlug, link: changedLeadLink(differentSlug) },
+    { date_gmt: "2026-12-19T03:06:58" },
+    { author: 123 },
+    { content: { rendered: "<p>EXAMPLE, Dec 18 - Details.</p>" } },
+    { title: { rendered: changedLeadPartnerTitle.replace("Library", "Council") } },
+    { title: { rendered: changedLeadPartnerTitle.replace("budget delays", "budget cuts") } },
+    { title: { rendered: changedLeadPartnerTitle.replace("equipment failure", "funding cuts") } },
+    { title: { rendered: changedLeadPartnerTitle.replace("board", "board, however,") } },
+    { meta: { _thumbnail_url: changedLeadImage.replace("T030658Z", "T030659Z") } },
+  ];
+  const candidates = invalid.map(changes => [{ ...changedLeadPost, ...changes }]);
+  candidates.push([changedLeadPost, { ...changedLeadPost, id: 67890 }]);
+  for (const posts of candidates) {
+    const run = searchRun(posts, { expectedPartner: changedLeadUrl });
+    assert.equal(await run.resolve(changedLeadArticle, changedLeadTitle), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, changedLeadUrl]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters skips changed leads with insufficient permalink or headline evidence", async () => {
+  const cases = [
+    [changedLeadArticle.replace("-ahead-", "-"), changedLeadTitle],
+    [changedLeadArticle, changedLeadTitle.replace("library", "council").replace("delays", "cuts")],
+    [changedLeadArticle, changedLeadTitle.replace(",", " and")],
+    [changedLeadArticle, changedLeadTitle.replace("says", "says, today")],
+  ];
+  for (const [url, headline] of cases) {
+    const run = searchRun([changedLeadPost], { expectedPartner: changedLeadUrl });
+    assert.equal(await run.resolve(url, headline), "");
+    assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters skips the changed-lead partner lookup if the official lookup fails or the budget is spent", async () => {
+  for (const options of [{ feedStatus: 403 }, { budget: 1 }]) {
+    const run = searchRun([changedLeadPost], { expectedPartner: changedLeadUrl, ...options });
+    assert.equal(await run.resolve(changedLeadArticle, changedLeadTitle), "");
+    assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
