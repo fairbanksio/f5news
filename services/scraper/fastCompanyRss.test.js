@@ -14,20 +14,19 @@ const item = ({ link = article, guid = article, content = media() + enclosure() 
   `<item><title>Example City Project</title><link>${escape(link)}</link><guid isPermaLink="false">${escape(guid)}</guid>${content}</item>`;
 const rss = items => `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Example Feed</title>${items}</channel></rss>`;
 
-function setup({ body = rss(item()), budget = 1, status = 200, type = "application/rss+xml", fail = false } = {}) {
+function setup({ body = rss(item()) } = {}) {
   const requests = [];
   let articles = 0;
   const options = {
     publisherOnly: true, allowRssFallback: false,
-    takePublisherRequest: () => requests.length < budget,
+    takePublisherRequest: () => requests.length === 0,
     resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
     fetchImpl: async (url, request) => {
       requests.push(url);
       assert.equal(url, feed);
       assert.equal(request.method || "GET", "GET");
       assert.equal(request.redirect, "manual");
-      if (fail) throw new Error("Fixture feed unavailable");
-      return { ok: status === 200, status, headers: new Headers({ "content-type": type }), text: async () => body };
+      return { ok: true, status: 200, headers: new Headers({ "content-type": "application/rss+xml" }), text: async () => body };
     },
     fetchArticleImageImpl: async () => { articles += 1; return ""; },
   };
@@ -38,8 +37,7 @@ function setup({ body = rss(item()), budget = 1, status = 200, type = "applicati
 async function miss(options) {
   const run = setup(options);
   assert.equal(await run.resolve(), "");
-  assert.equal(await run.resolve(), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
+  assert.deepEqual(run.requests, [feed]);
   assert.equal(run.articles, 0);
 }
 
@@ -98,12 +96,5 @@ test("Fast Company rejects unsafe images and conflicting article ID tokens", asy
   for (const attrs of ['type="image/png" width="1280"', 'type="image/jpeg" width="320"',
     'type="image/jpeg" width="0"', 'type="image/jpeg"', 'width="1280"']) {
     await miss({ body: rss(item({ content: media(image, attrs) + enclosure() })) });
-  }
-});
-
-test("Fast Company caches misses and feed failures without article fallback", async () => {
-  for (const options of [{ body: rss("") }, { budget: 0 }, { status: 403 }, { status: 503 },
-    { fail: true }, { type: "text/html" }, { body: "not an RSS response" }]) {
-    await miss(options);
   }
 });

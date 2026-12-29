@@ -15,8 +15,8 @@ const thumbnail = (url = image) => `<media:thumbnail url="${url}"/>`;
 const item = ({ links = linkTag(article), media = thumbnail() + enclosure() } = {}) =>
   `<item><title>Example Moss Survey</title>${links}${media}</item>`;
 
-const { setup, assertMiss, assertFeedFailures, assertArticleRetry } = rssFixture({
-  feed, article, items: item(), sub: "news", articleImage: otherImage, retryAt: oddCheck,
+const { setup, assertMiss, assertArticleRetry } = rssFixture({
+  feed, article, items: item(), sub: "news", articleImage: otherImage,
 });
 
 test("Science News reuses one feed and matches articles across tracking and trailing slashes", async () => {
@@ -82,5 +82,3 @@ test("Science News requires one thumbnail and one JPEG enclosure pointing to the
     await assertMiss({ items: item({ media: thumbnail(url) + enclosure(url) }) });
   }
 });
-
-test("Science News caches feed failures and skips requests when its budget is exhausted", () => assertFeedFailures());

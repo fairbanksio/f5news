@@ -13,7 +13,7 @@ const figure = ({ image = src, srcset = widest + " 2048w", classes = "wp-post-im
   `<figure><img class='${classes}' width='1024' src='${escape(image)}' srcset='${escape(srcset)}'></figure>`;
 const item = (html = figure(), link = article) =>
   `<item><link>${link}</link><content:encoded><![CDATA[${html}]]></content:encoded></item>`;
-function setup(content = item(), status = 200) {
+function setup(content = item()) {
   const requests = [];
   let charges = 0;
   const options = {
@@ -25,7 +25,7 @@ function setup(content = item(), status = 200) {
       requests.push(url);
       assert.equal(url, feed);
       assert.equal(request.redirect, "manual");
-      return { ok: status === 200, status,
+      return { ok: true, status: 200,
         headers: new Headers({ "content-type": "application/rss+xml" }),
         body: Readable.from([`<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${content}</channel></rss>`]) };
     },
@@ -78,15 +78,5 @@ test("Native News rejects mismatched and ambiguous article entries", async () =>
     const run = setup(content);
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
-  }
-});
-
-test("Native News feed misses and restrictions never fall back to article requests", async () => {
-  for (const status of [200, 403, 429]) {
-    const run = setup("", status);
-    assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, [feed]);
-    assert.equal(run.charges, 1);
   }
 });

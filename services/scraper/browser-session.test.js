@@ -154,20 +154,6 @@ test("an invalid restored session renews once and publishes a new generation", a
   assert.notEqual(result.sessionGeneration, generation);
 });
 
-test("explicit renewal skips valid cookies and still acquires the shared lease", async () => {
-  const generation = randomUUID();
-  const store = memoryStore({ activeGeneration: generation, sessionCreatedAt: new Date(NOW) });
-  store.read = async () => assert.fail("Explicit renewal must skip the initial session");
-  const result = await createSessionRunner({ store, now: () => NOW })({ ...options(), renewSession: true }, async (request) => {
-    assert.equal(request.authenticate, true);
-    assert.equal(store.attempts.length, 1);
-    await writeFile(request.sessionOutput, SECRET, { mode: 0o600 });
-    return { posts: [] };
-  });
-  assert.equal(result.sessionMode, "renewed");
-  assert.notEqual(result.sessionGeneration, generation);
-});
-
 test("explicit renewal cannot bypass the persisted cooldown", async () => {
   const store = memoryStore({ activeGeneration: randomUUID(), sessionCreatedAt: new Date(NOW), nextAttemptAt: new Date(NOW + 300000) });
   store.read = async () => assert.fail("Forced renewal must not restore the initial session");
@@ -181,6 +167,11 @@ test("concurrent explicit renewals accept the first new generation instead of lo
   const generation = randomUUID();
   const store = memoryStore({ activeGeneration: generation, sessionCreatedAt: new Date(NOW) });
   store.objects.set(generation, Buffer.from(SECRET));
+  const read = store.read;
+  store.read = async (requestedGeneration) => {
+    assert.notEqual(requestedGeneration, generation, "Explicit renewal must skip the original cookies");
+    return read(requestedGeneration);
+  };
   const started = deferred();
   const continueLogin = deferred();
   const waiting = deferred();
@@ -195,6 +186,7 @@ test("concurrent explicit renewals accept the first new generation instead of lo
   const runBrowser = async (request) => {
     modes.push(request.authenticate);
     if (request.authenticate) {
+      assert.equal(store.attempts.length, 1);
       started.resolve();
       await continueLogin.promise;
       await writeFile(request.sessionOutput, SECRET, { mode: 0o600 });
@@ -518,17 +510,6 @@ test("read backoff uses Mongo server time and changes only its dedicated expiry"
   assert.equal(aggregation[1].timeoutMS, 10000);
 });
 
-test("shared read backoff prevents saved-session reads, leases, and forced authentication", async () => {
-  for (const renewSession of [false, true]) {
-    const store = memoryStore({ activeGeneration: randomUUID(), readBackoffSeconds: 120 });
-    store.read = async () => assert.fail("Backoff must precede session reads");
-    await assert.rejects(createSessionRunner({ store, now: () => NOW })({ ...options(), renewSession }, async () => assert.fail("Backoff must precede browser launch")),
-      (error) => error.readBackoffSeconds === 120);
-    assert.equal(store.attempts.length, 0);
-    assert.deepEqual(store.readPauses, []);
-  }
-});
-
 test("a challenge stops the current attempt and the next scheduled read resumes after expiry", async () => {
   const generation = randomUUID();
   let clock = NOW;
@@ -536,6 +517,11 @@ test("a challenge stops the current attempt and the next scheduled read resumes 
   const store = memoryStore({ activeGeneration: generation, sessionCreatedAt: new Date(NOW) });
   store.objects.set(generation, SECRET);
   const current = store.current;
+  const read = store.read;
+  store.read = async (requestedGeneration) => {
+    assert.ok(clock >= expiry, "Backoff must precede session reads");
+    return read(requestedGeneration);
+  };
   const pauseReads = store.pauseReads;
   store.current = async () => ({ ...await current(), readBackoffSeconds: Math.max(0, (expiry - clock) / 1000) });
   store.pauseReads = async (seconds) => { expiry = Math.max(expiry, clock + seconds * 1000); await pauseReads(seconds); };
@@ -551,6 +537,7 @@ test("a challenge stops the current attempt and the next scheduled read resumes 
   await assert.rejects(run(options(), browser), { readBackoffSeconds: 300 });
   await assert.rejects(run({ ...options(), renewSession: true }, browser), { readBackoffSeconds: 300 });
   assert.equal(calls, 1);
+  assert.deepEqual(store.readPauses, [600]);
   clock = expiry;
   await assert.rejects(run(options(), browser), { sessionReason: "feed_challenge" });
   clock = expiry;

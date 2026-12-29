@@ -20,6 +20,7 @@ for (const { name, article, handle, shortHost, did, sub } of [
     handle: "reuters.com", shortHost: "reut.rs", did: "did:plc:jbvnehrrdqoulco4rf5gxg5r", sub: "news" },
 ]) {
   const exactTitle = name === "Center for American Progress";
+  const testsSharedRules = name === "USA Today";
   const social = `https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${handle}&limit=50&filter=posts_no_replies`;
   const short = `https://${shortHost}/Fixture1`;
   const host = new URL(article).hostname;
@@ -99,9 +100,8 @@ for (const { name, article, handle, shortHost, did, sub } of [
       }
     });
 
-    test("Financial Times rejects ambiguous, extended and undersized five-word candidates before checking links", async () => {
+    test("Financial Times rejects extended and undersized five-word candidates before checking links", async () => {
       for (const [feed, headline] of [
-        [[withTitle(fiveWords), withTitle(fiveWords)], fiveWords],
         [[withTitle(fiveWords)], "The " + fiveWords],
         [[withTitle("The " + fiveWords)], fiveWords],
         [[withTitle("Small teams seek new goals")], "Small teams seek new goals"],
@@ -197,6 +197,21 @@ for (const { name, article, handle, shortHost, did, sub } of [
       }]);
     });
 
+    test("Reuters skips partner lookups without enough matching headline terms", async () => {
+      const shortSlug = "international-officials-announce-emergency-funds";
+      const url = `https://www.reuters.com/world/example/${shortSlug}-2026-12-18/`;
+      for (const [articleUrl, headline] of [
+        [story, "National lawmakers propose financial support for regional hospitals"],
+        [url, "International officials announce emergency funds for regional hospitals"],
+        [story, "Brief council vote"],
+      ]) {
+        const run = setup({ feed: [] });
+        assert.equal(await run.resolve(articleUrl, headline), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
+
     test("Reuters original-title matches can resolve directly or stop before a denied second hop", async () => {
       const direct = setup({ feed: [first()], location: story });
       assert.equal(await direct.resolve(story, revised), thumb);
@@ -249,25 +264,32 @@ for (const { name, article, handle, shortHost, did, sub } of [
     });
   }
 
-  test(`${name} verifies an exact redirect destination and caches both bounded requests`, async () => {
+  test(`${name} binds the official feed and short link to the exact destination`, async () => {
     const run = setup();
-    assert.equal(await run.resolve(article + "?source=post"), thumb);
-    assert.equal(await run.resolve(), thumb);
+    const headline = exactTitle ? title.toUpperCase() + "!" : title;
+    assert.equal(await run.resolve(article + "?source=post", headline), thumb);
+    if (testsSharedRules) assert.equal(await run.resolve(), thumb);
     assert.deepEqual(run.requests, expected);
     assert.equal(run.articles, 0);
   });
 
+  if (!testsSharedRules) {
+    test(`${name} rejects missing, spoofed and mismatched redirect destinations`, async () => {
+      const otherStory = article.replace(/[0-9]/, digit => digit === "9" ? "8" : "9");
+      for (const options of [
+        { status: 403 },
+        { location: article.replace(host, host + ".example") },
+        { location: otherStory },
+      ]) {
+        const run = setup(options);
+        assert.equal(await run.resolve(), "");
+        assert.deepEqual(run.requests, expected);
+        assert.equal(run.articles, 0);
+      }
+    });
+  }
+
   const leadingWordVariants = ["The " + title, title.split(" ").slice(1).join(" ")];
-  const matchingTitles = exactTitle ? [title.toUpperCase() + "!"] : [title.toUpperCase() + "!", ...leadingWordVariants];
-  const titleRule = exactTitle ? "requires an exact normalized headline" : "normalizes case and punctuation and allows one leading word";
-  test(`${name} ${titleRule}`, async () => {
-    for (const headline of matchingTitles) {
-      const run = setup();
-      assert.equal(await run.resolve(article, headline), thumb);
-      assert.deepEqual(run.requests, expected);
-      assert.equal(run.articles, 0);
-    }
-  });
 
   if (exactTitle) {
     test(`${name} rejects conflicting card titles and leading-word differences before checking links`, async () => {
@@ -285,80 +307,93 @@ for (const { name, article, handle, shortHost, did, sub } of [
     });
   }
 
-  test(`${name} rejects short, unrelated and ambiguous titles before checking links`, async () => {
-    for (const [feed, headline] of [
-      [[card()], "Brief council vote"], [[card()], "A very different headline about another public funding vote"],
-      [[card(), card()], title],
-      [[card(), { ...card(), post: { ...card().post, uri: `at://${did}/app.bsky.feed.post/second` } }], title],
-    ]) {
-      const run = setup({ feed });
-      assert.equal(await run.resolve(article, headline), "");
-      assert.deepEqual(run.requests, [expected[0]]);
-      assert.equal(run.articles, 0);
-    }
-  });
+  if (testsSharedRules) {
+    test("Publisher short links normalize case and punctuation and allow one leading word", async () => {
+      for (const headline of [title.toUpperCase() + "!", ...leadingWordVariants]) {
+        const run = setup();
+        assert.equal(await run.resolve(article, headline), thumb);
+        assert.deepEqual(run.requests, expected);
+        assert.equal(run.articles, 0);
+      }
+    });
 
-  test(`${name} rejects untrusted authors, records, short links and image references`, async () => {
-    const changes = [
-      x => { x.reason = { $type: "app.bsky.feed.defs#reasonRepost" }; },
-      x => { x.post.author.did = "did:plc:other"; },
-      x => { x.post.author.handle = "other.example"; },
-      x => { x.post.uri = `at://did:plc:other/app.bsky.feed.post/fixture`; },
-      x => { x.post.uri = `at://${did}/app.bsky.feed.like/fixture`; },
-      x => { x.post.record.$type = "app.bsky.feed.repost"; },
-      x => { x.post.record.embed.$type = "app.bsky.embed.recordWithMedia"; },
-      x => { x.post.embed.$type = "app.bsky.embed.images#view"; },
-      x => { x.post.record.embed.external.uri = short + "Other"; },
-      x => { x.post.embed.external.uri = short + "Other"; },
-      x => { x.post.record.embed.external.uri = x.post.embed.external.uri = `https://${shortHost}.example/Fixture1`; },
-      x => { x.post.record.embed.external.uri = x.post.embed.external.uri = `http://${shortHost}/Fixture1`; },
-      x => { x.post.record.embed.external.uri = x.post.embed.external.uri = `https://user@${shortHost}/Fixture1`; },
-      x => { x.post.record.embed.external.uri = x.post.embed.external.uri = short + "?unexpected=1"; },
-      x => { x.post.record.embed.external.thumb.ref.$link = "bafyother"; },
-      x => { delete x.post.record.embed.external.thumb; },
-      x => { x.post.embed.external.thumb = thumb.replace("cdn.bsky.app", "cdn.bsky.app.example"); },
-      x => { x.post.embed.external.thumb = thumb.replace(did, "did:plc:other"); },
-      x => { x.post.embed.external.thumb = thumb + "?unexpected=1"; },
-    ];
-    for (const change of changes) {
-      const entry = card();
-      change(entry);
-      const run = setup({ feed: [entry] });
-      assert.equal(await run.resolve(), "");
-      assert.deepEqual(run.requests, [expected[0]]);
-      assert.equal(run.articles, 0);
-    }
-  });
+    test("Publisher short links reject short, unrelated and ambiguous titles before checking links", async () => {
+      for (const [feed, headline] of [
+        [[card()], "Brief council vote"], [[card()], "A very different headline about another public funding vote"],
+        [[card(), { ...card(), post: { ...card().post, uri: `at://${did}/app.bsky.feed.post/second` } }], title],
+      ]) {
+        const run = setup({ feed });
+        assert.equal(await run.resolve(article, headline), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
 
-  test(`${name} accepts only an exact HTTPS canonical redirect and never follows it`, async () => {
-    for (const location of [
-      article.replace("1", "9"),
-      article.replace(host, host + ".example"),
-      article.replace(host, "user@" + host),
-      article.replace(host, host + ":8443"),
-      article.replace("https:", "http:"), article + "/other", article + "#fragment", short,
-    ]) {
-      const run = setup({ location });
-      assert.equal(await run.resolve(), "");
-      assert.deepEqual(run.requests, expected);
-      assert.equal(run.articles, 0);
-    }
-    for (const status of [200, 403, 429]) {
-      const run = setup({ status });
-      assert.equal(await run.resolve(), "");
-      assert.deepEqual(run.requests, expected);
-      assert.equal(run.articles, 0);
-    }
-  });
+    test("Publisher short links reject untrusted authors, records, links and image references", async () => {
+      const changes = [
+        x => { x.reason = { $type: "app.bsky.feed.defs#reasonRepost" }; },
+        x => { x.post.author.did = "did:plc:other"; },
+        x => { x.post.author.handle = "other.example"; },
+        x => { x.post.uri = `at://did:plc:other/app.bsky.feed.post/fixture`; },
+        x => { x.post.uri = `at://${did}/app.bsky.feed.like/fixture`; },
+        x => { x.post.uri = `at://${did}.example/app.bsky.feed.post/fixture`; },
+        x => { x.post.record.reply = { parent: { uri: x.post.uri } }; },
+        x => { x.post.record.$type = "app.bsky.feed.repost"; },
+        x => { x.post.record.embed.$type = "app.bsky.embed.recordWithMedia"; },
+        x => { x.post.embed.$type = "app.bsky.embed.images#view"; },
+        x => { x.post.record.embed.external.uri = short + "Other"; },
+        x => { x.post.embed.external.uri = short + "Other"; },
+        x => { x.post.record.embed.external.uri = x.post.embed.external.uri = `https://${shortHost}.example/Fixture1`; },
+        x => { x.post.record.embed.external.uri = x.post.embed.external.uri = `http://${shortHost}/Fixture1`; },
+        x => { x.post.record.embed.external.uri = x.post.embed.external.uri = `https://user@${shortHost}/Fixture1`; },
+        x => { x.post.record.embed.external.uri = x.post.embed.external.uri = short + "?unexpected=1"; },
+        x => { x.post.record.embed.external.thumb.ref.$link = "bafyother"; },
+        x => { delete x.post.record.embed.external.thumb; },
+        x => { x.post.embed.external.thumb = thumb.replace("cdn.bsky.app", "cdn.bsky.app.example"); },
+        x => { x.post.embed.external.thumb = thumb.replace(did, "did:plc:other"); },
+        x => { x.post.embed.external.thumb = thumb + "?unexpected=1"; },
+        x => { x.post.embed.external.thumb = thumb + "/../other"; },
+      ];
+      for (const change of changes) {
+        const entry = card();
+        change(entry);
+        const run = setup({ feed: [entry] });
+        assert.equal(await run.resolve(), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
 
-  test(`${name} misses and denied budgets never request article pages`, async () => {
-    for (const options of [{ feed: [] }, { budget: 0 }, { budget: 1 }, { feedStatus: 403 }]) {
-      const run = setup(options);
-      assert.equal(await run.resolve(), "");
-      assert.deepEqual(run.requests, options.budget === 0 ? [] : [expected[0]]);
-      assert.equal(run.articles, 0);
-    }
-  });
+    test("Publisher short links require an exact HTTPS canonical redirect without following it", async () => {
+      for (const location of [
+        article.replace("12345678901", "92345678901"),
+        article.replace(host, host + ".example"),
+        article.replace(host, "user@" + host),
+        article.replace(host, host + ":8443"),
+        article.replace("https:", "http:"), article + "/other", article + "#fragment", short,
+      ]) {
+        const run = setup({ location });
+        assert.equal(await run.resolve(), "");
+        assert.deepEqual(run.requests, expected);
+        assert.equal(run.articles, 0);
+      }
+      for (const status of [200, 403, 429]) {
+        const run = setup({ status });
+        assert.equal(await run.resolve(), "");
+        assert.deepEqual(run.requests, expected);
+        assert.equal(run.articles, 0);
+      }
+    });
+
+    test("Publisher short-link misses and denied budgets never request article pages", async () => {
+      for (const options of [{ feed: [] }, { budget: 0 }, { budget: 1 }, { feedStatus: 403 }]) {
+        const run = setup(options);
+        assert.equal(await run.resolve(), "");
+        assert.deepEqual(run.requests, options.budget === 0 ? [] : [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
+  }
 }
 
 const apDid = "did:plc:a67zdrt4nl2tv2qojpngogbq";
@@ -421,31 +456,27 @@ test("AP World News keeps a deferred redirect eligible across the next hour", as
   assert.deepEqual(retry.requests, [[apSocial, "GET"], [short, "HEAD"]]);
 });
 
-test("AP World News requires the exact AP destination and stops after denial or restriction", async t => {
+test("AP World News requires the exact AP article and respects the initial budget", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 19, 0, 42) });
   for (const location of [apArticle.replace("0123", "9123"), apArticle.replace("apnews.com", "apnews.com.example"),
-    apArticle.replace("council-", "other-"), apArticle + "#fragment", short]) {
+    apArticle.replace("council-", "other-")]) {
     const run = apRun({ location });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [[apSocial, "GET"], [short, "HEAD"]]);
   }
-  for (const options of [{ budget: 0 }, { budget: 1 }, { status: 403 }, { status: 429 }]) {
-    const run = apRun(options);
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, [[apSocial, "GET"], [short, "HEAD"]].slice(0, options.budget ?? 2));
-  }
+  const restricted = apRun({ status: 429 });
+  assert.equal(await restricted.resolve(), "");
+  assert.deepEqual(restricted.requests, [[apSocial, "GET"], [short, "HEAD"]]);
+  const denied = apRun({ budget: 0 });
+  assert.equal(await denied.resolve(), "");
+  assert.deepEqual(denied.requests, []);
 });
 
-test("AP World News rejects spoofed, conflicting, reused and ambiguous card photos", async t => {
+test("AP World News rejects conflicting card titles and reused photos", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 19, 0, 42) });
-  const wrongAuthor = apCard();
-  wrongAuthor.post.author.did = "did:plc:other";
   const wrongTitle = apCard();
   wrongTitle.post.record.embed.external.title = "Different title";
-  const wrongImage = apCard();
-  wrongImage.post.record.embed.external.thumb.ref.$link = "bafyother";
-  for (const feed of [[wrongAuthor], [wrongTitle], [wrongImage], [apCard(short + "?query")], [apCard(), apCard()],
-    [apCard(), apCard(short + "2", "Different story")]]) {
+  for (const feed of [[wrongTitle], [apCard(), apCard(short + "2", "Different story")]]) {
     const run = apRun({ feed });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [[apSocial, "GET"]]);

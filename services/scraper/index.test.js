@@ -207,6 +207,21 @@ test("allFeeds emits a failed terminal for every configured feed if collection f
   assert.equal(parseStructuredLogs(logger, "SCRAPER_JOB_COMPLETED").length, 0);
 });
 
+test("allFeeds rejects a malformed batch result before saving completed feeds", async () => {
+  const { handler, logger, writes } = batchHarness({
+    scrapeBatchImpl: async () => ({ ...batchResult(), failures: {} }),
+  });
+
+  await assert.rejects(handler({ allFeeds: true }), /3 feeds incomplete/);
+  assert.equal(writes.length, 0);
+  const failures = parseStructuredLogs(logger, "SCRAPER_JOB_FAILED");
+  assert.deepEqual(failures.map((entry) => entry.subreddit), batchSubreddits);
+  for (const failure of failures) {
+    assert.equal(failure.stage, "browser_extract");
+    assert.equal(failure.errorMessage, "Invalid batch collection result");
+  }
+});
+
 test("allFeeds preserves published listing thumbnails when the optional deadline is exhausted", async () => {
   const originalNow = Date.now;
   let clock = originalNow();
@@ -302,66 +317,6 @@ test("allFeeds isolates source mapping failures", async () => {
   assert.equal(parseStructuredLogs(logger, "SCRAPER_JOB_COMPLETED").length, batchSubreddits.length - 1);
 });
 
-test("fetchPosts stores subreddit posts with resolved thumbnails", async () => {
-  const posts = [
-    {
-      data: {
-        title: "Story",
-        author: "author",
-        created_utc: 1710000000,
-        thumbnail: "default",
-        domain: "example.com",
-        url: "https://example.com/story",
-        permalink: "/r/news/comments/story",
-        ups: 42,
-        num_comments: 7,
-        post_hint: "link",
-        is_video: false,
-        media: null,
-        is_gallery: false,
-        gallery_data: null,
-        media_metadata: null,
-        is_self: false,
-        selftext: "",
-        selftext_html: null,
-        upvote_ratio: 0.91,
-        rpan_video: null,
-      },
-    },
-  ];
-  const { calls, scrapePostsImpl } = createScraper({ posts });
-  const writes = [];
-  const handler = createFetchPosts({
-    scrapePostsImpl,
-    imageSourceImpl: async () => "https://cdn.example.com/story.jpg",
-    logger: createLogger(),
-    mongooseClient: {
-      connect: async () => {},
-    },
-    newPostModel: {
-      findOneAndUpdate: async (...args) => {
-        writes.push(args);
-      },
-    },
-  });
-
-  await handler({ subreddit: "worldnews" });
-
-  assert.equal(calls[0].subreddit, "worldnews");
-  assert.equal(calls[0].limit, 25);
-  assert.ok(calls[0].timeoutMs > 0 && calls[0].timeoutMs <= 90000);
-  assert.equal(writes.length, 2);
-  assert.deepEqual(writes[0][0], {
-    title: "Story",
-    author: "author",
-    created_utc: 1710000000,
-  });
-  assert.equal(writes[0][1].$set.thumbnail, undefined);
-  assert.deepEqual(writes[0][2], { upsert: true });
-  assert.equal(writes[1][1].$set.thumbnail, "https://cdn.example.com/story.jpg");
-  assert.deepEqual(writes[1][2], { upsert: false });
-});
-
 test("fetchPosts stores full Reddit preview images instead of tiny thumbnails", async () => {
   const posts = [
     {
@@ -454,7 +409,7 @@ test("fetchPosts writes post records before resolving article thumbnails", async
       },
     },
   ];
-  const { scrapePostsImpl } = createScraper({ posts });
+  const { calls, scrapePostsImpl } = createScraper({ posts });
   const writes = [];
   const handler = createFetchPosts({
     scrapePostsImpl,
@@ -464,15 +419,21 @@ test("fetchPosts writes post records before resolving article thumbnails", async
       connect: async () => {},
     },
     newPostModel: {
+      find: async () => [],
       findOneAndUpdate: async (...args) => {
         writes.push(args);
       },
     },
   });
 
-  const handlerPromise = handler({ subreddit: "news" });
+  const handlerPromise = handler({ subreddit: "worldnews" });
   await waitUntil(() => writes.length === 1);
 
+  assert.equal(calls[0].subreddit, "worldnews");
+  assert.equal(calls[0].limit, 25);
+  assert.ok(calls[0].timeoutMs > 0 && calls[0].timeoutMs <= 90000);
+  assert.deepEqual(writes[0][0], { title: "Breaking Story", author: "author", created_utc: 1710000000 });
+  assert.equal(writes[0][1].$set.thumbnail, undefined);
   assert.equal(writes[0][1].$set.title, "Breaking Story");
   assert.deepEqual(writes[0][2], { upsert: true });
 
@@ -481,6 +442,7 @@ test("fetchPosts writes post records before resolving article thumbnails", async
 
   assert.equal(writes.length, 2);
   assert.equal(writes[1][1].$set.thumbnail, "https://cdn.example.com/story.jpg");
+  assert.deepEqual(writes[1][2], { upsert: false });
 });
 
 test("fetchPosts stores posts without overwriting thumbnails with placeholders", async () => {
@@ -533,57 +495,7 @@ test("fetchPosts stores posts without overwriting thumbnails with placeholders",
   assert.deepEqual(writes[0][2], { upsert: true });
 });
 
-test("fetchPosts creates brand-new external posts even when thumbnails are missing", async () => {
-  const posts = [
-    {
-      data: {
-        title: "External Story",
-        author: "author",
-        created_utc: 1710000000,
-        thumbnail: "",
-        domain: "example.com",
-        url: "https://example.com/story",
-        permalink: "/r/news/comments/story",
-        ups: 42,
-        num_comments: 7,
-        post_hint: "link",
-        is_video: false,
-        media: null,
-        is_gallery: false,
-        gallery_data: null,
-        media_metadata: null,
-        is_self: false,
-        selftext: "",
-        selftext_html: null,
-        upvote_ratio: 0.91,
-        rpan_video: null,
-      },
-    },
-  ];
-  const { scrapePostsImpl } = createScraper({ posts });
-  const writes = [];
-  const handler = createFetchPosts({
-    scrapePostsImpl,
-    imageSourceImpl: async () => "",
-    logger: createLogger(),
-    mongooseClient: {
-      connect: async () => {},
-    },
-    newPostModel: {
-      findOneAndUpdate: async (...args) => {
-        writes.push(args);
-      },
-    },
-  });
-
-  await handler({ subreddit: "news" });
-
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0][1].$set.thumbnail, undefined);
-  assert.deepEqual(writes[0][2], { upsert: true });
-});
-
-test("fetchPosts logs missing article image metrics for graphing", async () => {
+test("fetchPosts saves a new post with a missing image and logs its metrics", async () => {
   const posts = [
     {
       data: {
@@ -613,6 +525,7 @@ test("fetchPosts logs missing article image metrics for graphing", async () => {
   ];
   const { scrapePostsImpl } = createScraper({ posts });
   const logger = createLogger();
+  const writes = [];
   const handler = createFetchPosts({
     scrapePostsImpl,
     imageSourceImpl: async () => "",
@@ -621,11 +534,16 @@ test("fetchPosts logs missing article image metrics for graphing", async () => {
       connect: async () => {},
     },
     newPostModel: {
-      findOneAndUpdate: async () => {},
+      find: async () => [],
+      findOneAndUpdate: async (...args) => { writes.push(args); },
     },
   });
 
   await handler({ subreddit: "news" });
+
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][1].$set.thumbnail, undefined);
+  assert.deepEqual(writes[0][2], { upsert: true });
 
   const missingLogs = parseStructuredLogs(
     logger,
@@ -769,6 +687,7 @@ test("fetchPosts logs image resolution errors separately from missing thumbnails
       connect: async () => {},
     },
     newPostModel: {
+      find: async () => [],
       findOneAndUpdate: async () => {},
     },
   });
@@ -780,6 +699,8 @@ test("fetchPosts logs image resolution errors separately from missing thumbnails
     "POST_IMAGE_RESOLUTION_ERROR"
   );
   assert.equal(errorLogs.length, 1);
+  assert.equal(parseStructuredLogs(logger, "POST_IMAGE_RESOLUTION_MISSING").length, 0);
+  assert.equal(logger.warnings.filter((args) => String(args[0]).includes("Error resolving post image")).length, 0);
   assert.ok(errorLogs[0].stack.includes("index.test.js"));
   assert.deepEqual({ ...errorLogs[0], stack: undefined }, {
     stack: undefined,
@@ -1108,23 +1029,6 @@ test("fetchPosts reserves Lambda time after browser extraction", async () => {
   assert.equal(calls[0].logger, logger);
 });
 
-test("fetchPosts does not write posts when browser extraction fails", async () => {
-  let writeCount = 0;
-  const handler = createFetchPosts({
-    scrapePostsImpl: async () => {
-      throw new Error("browser extraction failed");
-    },
-    logger: createLogger(),
-    mongooseClient: { connect: async () => {} },
-    newPostModel: {
-      findOneAndUpdate: async () => { writeCount += 1; },
-    },
-  });
-
-  await assert.rejects(handler({ subreddit: "news" }), /browser extraction failed/);
-  assert.equal(writeCount, 0);
-});
-
 test("fetchPosts does not write posts when browser extraction returns malformed posts", async () => {
   let writeCount = 0;
   const handler = createFetchPosts({
@@ -1192,9 +1096,13 @@ const diagnosticHandler = (overrides = {}) => createFetchPosts({
 });
 
 test("browser and database failures reject with one sanitized job failure", async (t) => {
+  let browserFailureWrites = 0;
   for (const [stage, overrides] of [
     ["database_connect", { mongooseClient: { connect: async () => { throw Object.assign(new Error("connect mongodb+srv://reader:db-secret@mongo.example/db"), { code: "ECONNREFUSED", cause: new Error("private-cause") }); } } }],
-    ["browser_extract", { scrapePostsImpl: async () => { throw new Error("browser failed https://reader:password@publisher.example/story?token=url-secret"); } }],
+    ["browser_extract", {
+      scrapePostsImpl: async () => { throw new Error("browser failed https://reader:password@publisher.example/story?token=url-secret"); },
+      newPostModel: { findOneAndUpdate: async () => { browserFailureWrites += 1; } },
+    }],
     ["post_write", { newPostModel: { findOneAndUpdate: async () => { throw new Error("write https://reader:password@publisher.example/story?token=url-secret"); } } }],
   ]) {
     await t.test(stage, async () => {
@@ -1214,6 +1122,10 @@ test("browser and database failures reject with one sanitized job failure", asyn
       const emitted = JSON.stringify(logger.logs) + rejection.stack;
       for (const secret of ["db-secret", "url-secret", "reader:", "private-cause", "private-event", "private-body"]) assert.ok(!emitted.includes(secret), secret);
       if (stage === "database_connect") assert.equal(failures[0].errorCode, "ECONNREFUSED");
+      if (stage === "browser_extract") {
+        assert.match(rejection.message, /browser failed/);
+        assert.equal(browserFailureWrites, 0);
+      }
     });
   }
 });
@@ -1265,6 +1177,9 @@ test("optional thumbnail writes and backfill query failure complete degraded", a
   assert.equal(completion.savedCount, 1);
   assert.equal(completion.imageUpdateErrors, 1);
   assert.equal(completion.backfillQueryErrors, 1);
+  const [queryError] = parseStructuredLogs(logger, "POST_IMAGE_BACKFILL_ERROR");
+  assert.equal(queryError.stage, "backfill_query");
+  assert.equal(queryError.errorMessage, "backfill query failed");
   assert.equal(parseStructuredLogs(logger, "POST_IMAGE_UPDATE_ERROR").length, 1);
 });
 
@@ -1346,17 +1261,6 @@ test("known environment secrets are redacted from job and Lambda rejection diagn
   assert.equal(failure.severity, "error");
   assert.equal(failure.errorCode, "ETIMEDOUT");
   assert.match(failure.stack, /index.test.js/);
-});
-
-test("image exceptions emit one diagnostic and retain missing/error metric overlap", async () => {
-  const logger = createLogger();
-  await diagnosticHandler({ logger, imageSourceImpl: async () => { throw new Error("image resolver failed"); } })({ subreddit: "news" });
-  assert.equal(parseStructuredLogs(logger, "POST_IMAGE_RESOLUTION_ERROR").length, 1);
-  assert.equal(parseStructuredLogs(logger, "POST_IMAGE_RESOLUTION_MISSING").length, 0);
-  assert.equal(logger.warnings.filter((args) => String(args[0]).includes("Error resolving post image")).length, 0);
-  const metric = parseStructuredLogs(logger).find((entry) => entry._aws);
-  assert.equal(metric.PostImageResolutionErrors, 1);
-  assert.equal(metric.PostImageResolutionMissing, 1);
 });
 
 test("unexpected article adapter exceptions retain sanitized terminal diagnostics", async () => {

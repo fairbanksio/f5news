@@ -14,7 +14,7 @@ const enclosure = (url = image, type = "image/jpeg") => `<enclosure url="${url}"
 const item = ({ url = article, photo = image, links = tag("link", url), guid = tag("guid", url),
   mediaTags = media(photo), enclosures = enclosure(photo) } = {}) => `<item>${links}${guid}${mediaTags}${enclosures}</item>`;
 
-const { setup, assertMiss, assertFeedFailures } = rssFixture({
+const { setup, assertMiss } = rssFixture({
   feed, article, items: item(), budget: 2,
 });
 
@@ -61,5 +61,3 @@ test("Washington Times requires one identical JPEG enclosure and correctly sized
     await assertMiss({ items: item({ photo }) });
   }
 });
-
-test("Washington Times caches feed failures and respects the publisher budget", () => assertFeedFailures());

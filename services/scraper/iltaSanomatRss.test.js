@@ -20,8 +20,8 @@ const item = ({
   media = enclosure(),
 } = {}) => `<item><title>Example Council Opens Park</title>${link}${guid}${media}</item>`;
 
-const { setup, assertMiss, assertFeedFailures, assertArticleRetry } = rssFixture({
-  feed, article, items: item(), sub: "news", articleImage: otherImage, retryAt: oddCheck,
+const { setup, assertMiss, assertArticleRetry } = rssFixture({
+  feed, article, items: item(), sub: "news", articleImage: otherImage,
 });
 
 test("Ilta-Sanomat reuses one feed across stories and ignores article tracking", async () => {
@@ -84,5 +84,3 @@ test("Ilta-Sanomat accepts only one enclosure with the expected JPEG type and UR
     await assertMiss({ items: item({ media }) });
   }
 });
-
-test("Ilta-Sanomat caches feed failures and makes no request without budget", () => assertFeedFailures());

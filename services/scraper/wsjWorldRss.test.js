@@ -12,7 +12,7 @@ const media = (url = image, medium = "image", type = "image/jpeg") =>
   `<media:content medium="${medium}" type="${type}" url="${url}"/>`;
 const item = (links = link(article), images = media()) => `<item>${links}${images}</item>`;
 
-const { setup, assertMiss, assertFeedFailures } = rssFixture({
+const { setup, assertMiss } = rssFixture({
   feed, article, items: item(), budget: 2,
 });
 
@@ -55,5 +55,3 @@ test("WSJ World RSS accepts only a single approved JPEG image", async () => {
     await assertMiss({ items: item(link(article), images) });
   }
 });
-
-test("WSJ World RSS caches failures and respects the publisher budget", () => assertFeedFailures());

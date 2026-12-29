@@ -10,7 +10,7 @@ const photo = (src = image, width = 1280) =>
 const item = (html = photo(), link = article) =>
   `<item><link>${link}</link><content:encoded><![CDATA[${html}]]></content:encoded></item>`;
 
-const { setup, assertFeedFailures } = rssFixture({
+const { setup } = rssFixture({
   feed, article, items: item(), stream: true,
 });
 
@@ -67,6 +67,7 @@ test("Law & Crime rejects unsafe or unrelated image URLs", async () => {
 
 test("Law & Crime rejects ambiguous or mismatched feed entries", async () => {
   for (const content of [
+    item().replace("</item>", " ".repeat(256 * 1024) + "</item>"),
     item() + item(), item("<p>No cover</p>") + item(),
     item().replace("</link>", `</link><link>${article}</link>`),
     item(photo(), article.replace("lawandcrime.com", "lawandcrime.com.example")),
@@ -76,11 +77,4 @@ test("Law & Crime rejects ambiguous or mismatched feed entries", async () => {
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
   }
-});
-
-test("Law & Crime caches misses and restrictions without extra requests", async () => {
-  await assertFeedFailures([
-    { feedType: "text/html" }, { fail: true },
-    { items: item().replace("</item>", " ".repeat(256 * 1024) + "</item>") },
-  ]);
 });
