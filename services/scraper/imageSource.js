@@ -1049,8 +1049,9 @@ const fetchImageWidth = async (url, options = {}) => {
     for (let redirects = 0; redirects <= 2; redirects += 1) {
       if (options.publisherOnly && !isPublisherUrl(nextUrl, options)) return null;
       const target = URL.parse(nextUrl);
-      if (!options.fetchImpl && target?.origin === "https://i.cbc.ca" && !target.username && !target.password &&
-          target.pathname.startsWith("/ais/")) {
+      const cbcPhoto = target?.origin === "https://i.cbc.ca" && !target.username && !target.password &&
+        target.pathname.startsWith("/ais/");
+      if (!options.fetchImpl && (cbcPhoto || SBS_IMAGE.test(nextUrl))) {
         return readPinnedResponse(target, resolveHostname, controller.signal, options.onImageFailure);
       }
       if (!(await isSafeHttpUrl(nextUrl, { resolveHostname })) || controller.signal.aborted) return null;
