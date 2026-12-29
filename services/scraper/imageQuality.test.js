@@ -1556,6 +1556,7 @@ test("WHMI syndication shares the Fox lookup and image limits with direct Fox ar
 
 test("known defaults stay eligible only on matching articles and never count as upgrades", async () => {
   for (const [url, thumbnail] of [
+    ["https://www.vanhollen.senate.gov/news/videos/watch/example-speech", "https://www.vanhollen.senate.gov/assets/images/sharelogo.jpg"],
     ["https://www.newsday.com/news/nation/example-story-a12345", "https://assets.projects.newsday.com/logos/nd-fb-share-logo-600x315.jpg"],
     ["https://www.ynetnews.com/article/example", "https://ynet-pic1.yit.co.il/picserver6/wcm_upload/2025/08/28/example/global_defalt.png"],
     ["https://beyer.house.gov/news/documentsingle.aspx?DocumentID=1234", "https://beyer.house.gov/images/facebook-meta.jpg"],

@@ -75,7 +75,10 @@ const SMALL_THUMBNAIL_PATTERN = "^https?://(?![^#]*[?&]width=[^#]*[?&]width=)(?:
 const NBC_NY_TILE = /^https:\/\/media\.nbcnewyork\.com\/\d{4}\/\d{2}\/Tile-NBC-New-York\.png(?:[?#].*)?$/i;
 
 const WHMI_FOX_ARTICLE = /^https:\/\/(?:www\.)?whmi\.com\/news\/fox\/([a-z0-9]+(?:-[a-z0-9]+)+)\/?(?:[?#].*)?$/;
+const VAN_HOLLEN_VIDEO = /^https:\/\/www\.vanhollen\.senate\.gov\/news\/videos\/watch\/[a-z0-9-]+\/?$/;
+const VAN_HOLLEN_LOGO = /^https:\/\/www\.vanhollen\.senate\.gov\/assets\/images\/sharelogo\.jpg(?:[?#].*)?$/i;
 const GENERIC_COVERS = [
+  { article: VAN_HOLLEN_VIDEO, image: VAN_HOLLEN_LOGO },
   { article: /^https:\/\/mnews\.sbs\.co\.kr\/english\/article\.do\?newsId=N\d{10}(?:#.*)?$/,
     image: /^https:\/\/img\.sbs\.co\.kr\/news\/logo\/sbsnews_cover\.png(?:[?#].*)?$/ },
   { article: /^https:\/\/(?:(?:www|edition)\.)?cnn\.com\//i,
@@ -1860,6 +1863,43 @@ const syndicatedStory = (html, url, approvedImage) => {
   return { title: unique("og:title"), image };
 };
 
+const youtubePlayerId = html => {
+  const frames = typeof html === "string" && html.match(/<iframe\b[^>]*>/gi);
+  if (frames?.length !== 1) return "";
+  return /^(?:https:)?\/\/www\.youtube\.com\/embed\/([\w-]{11})(?:\?|$)/.exec(parseAttributes(frames[0]).src)?.[1];
+};
+
+const vanHollenVideo = (html, url) => {
+  const story = syndicatedStory(html, url, /^https:\/\//);
+  if (!story) return null;
+  const image = extractMetaImage(html, url, { publisherOnly: true });
+  if (image) return { image };
+  if (!VAN_HOLLEN_LOGO.test(story.image)) return null;
+
+  // Require the primary player and the page's share link to identify the same video.
+  const clean = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const sections = [...clean.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi)];
+  if (sections.length !== 1) return null;
+  const main = sections[0][1];
+  const shares = (main.match(/<a\b[^>]*>/gi) || []).map(parseAttributes).filter(a => a.id === "share-youtube");
+  const headings = [...main.matchAll(/<h1\b[^>]*>([^<]+)<\/h1\s*>/gi)];
+  if (shares.length !== 1 || headings.length !== 1) return null;
+  const id = youtubePlayerId(main);
+  if (!id || shares[0].href?.replace(/^http:/, "https:") !== "https://www.youtube.com/watch?v=" + id) return null;
+  return { id, title: decodeHtml(headings[0][1]).trim() };
+};
+
+const vanHollenCover = async (article, load) => {
+  const page = await load({ url: article, html: true, useF5Agent: true, parse: html => vanHollenVideo(html, article) });
+  if (!page?.id) return page?.image || "";
+  const watch = "https://www.youtube.com/watch?v=" + page.id;
+  const url = "https://www.youtube.com/oembed?url=" + encodeURIComponent(watch) + "&format=json";
+  const video = await load({ url, json: true, useF5Agent: true, parse: JSON.parse });
+  return video?.type === "video" && video.provider_name === "YouTube" && youtubePlayerId(video.html) === page.id &&
+    video.author_url === "https://www.youtube.com/@senatorvanhollen" && video.title === page.title &&
+    video.thumbnail_url === "https://i.ytimg.com/vi/" + page.id + "/hqdefault.jpg" ? video.thumbnail_url : "";
+};
+
 const yesArticlePath = value => {
   const url = URL.parse(value);
   return url && ["www.yesmagazine.org", "yesmagazine.org"].includes(url.hostname) &&
@@ -1984,6 +2024,7 @@ const imageSource = async (data, options = {}) => {
   if (options.publisherOnly && options.takePublisherRequest) {
     const load = feed => cachedPublisherFeed(feed, SCHEDULED_PUBLISHER_FEED_TTL_MS,
       options, Math.min(options.timeoutMs || NYT_FALLBACK_TIMEOUT_MS, NYT_FALLBACK_TIMEOUT_MS));
+    if (VAN_HOLLEN_VIDEO.test(articleUrl)) return vanHollenCover(articleUrl, load);
     const newsdaySlug = newsdayWireSlug(articleUrl, data.thumbnail);
     if (newsdaySlug || canadianPressWorld(articleUrl)) return apWireCover(data, articleUrl, load, newsdaySlug);
     const foxUrl = whmiFoxUrl(articleUrl);
