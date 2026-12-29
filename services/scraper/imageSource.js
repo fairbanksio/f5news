@@ -1290,6 +1290,14 @@ const sectionArticlePath = host => value => {
 const nativeNewsPath = sectionArticlePath("nativenewsonline.net");
 const lawCrimePath = sectionArticlePath("lawandcrime.com");
 
+const calMattersPath = value => {
+  const url = URL.parse(value);
+  if (url?.hostname !== "calmatters.org" || !isPublisherUrl(value, { httpsOnly: true }) || url.hash ||
+      [...url.searchParams.keys()].some(key => key !== "ref" && !key.startsWith("utm_")) ||
+      !/^\/(?:[a-z0-9-]+\/){1,2}\d{4}\/(?:0[1-9]|1[0-2])\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const whoWhatWhyPath = value => {
   const url = URL.parse(value);
   if (url?.hostname !== "whowhatwhy.org" || !isPublisherUrl(value, { httpsOnly: true }) ||
@@ -1568,8 +1576,8 @@ const publisherFeaturedImage = (content, { imageHost, featuredImagePath: path, i
       image.pathname.startsWith(path) && /^\d{4}\/\d{2}\/[^/]+\.(?:jpe?g|webp|png)$/i.test(image.pathname.slice(path.length))
       ? image.href : "";
   }
-  const nativeNews = imageHost === "i0.wp.com";
-  const checkOriginal = nativeNews || articlePath === mississippiTodayPath;
+  const wordpressCdn = imageHost === "i0.wp.com";
+  const checkOriginal = wordpressCdn || articlePath === mississippiTodayPath;
   if ((wordpress || checkOriginal) && !classes?.split(/\s+/).includes("wp-post-image")) return "";
   const original = checkOriginal && URL.parse(src);
   if (checkOriginal && (original?.hostname !== imageHost || !isPublisherUrl(src, { httpsOnly: true }) ||
@@ -1580,7 +1588,7 @@ const publisherFeaturedImage = (content, { imageHost, featuredImagePath: path, i
   candidates.sort((a, b) => b.width - a.width);
   for (const candidate of candidates) {
     const url = URL.parse(candidate.url);
-    if (nativeNews && url?.pathname !== original.pathname) continue;
+    if (wordpressCdn && url?.pathname !== original.pathname) continue;
     if (articlePath === mississippiTodayPath && !/\.(?:jpe?g|webp|png)$/i.test(url?.pathname)) continue;
     if (candidate.width >= 320 && url?.hostname === imageHost && url.pathname.startsWith(path) &&
         isPublisherUrl(candidate.url, { httpsOnly: true })) return url.href;
@@ -1603,7 +1611,7 @@ const publisherFeedImages = (xml, feed) => {
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) &&
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath].includes(articlePath) &&
         item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
@@ -1681,7 +1689,7 @@ const publisherFeedImages = (xml, feed) => {
       continue;
     }
     if (featuredImagePath) {
-      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath].includes(articlePath)) {
+      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath].includes(articlePath)) {
         const duplicate = images.has(article);
         images.set(article, "");
         if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
@@ -1984,6 +1992,16 @@ const imageSource = async (data, options = {}) => {
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
+    if (parsedArticle?.hostname === "calmatters.org") {
+      const path = calMattersPath(articleUrl);
+      if (!path) return "";
+      const feed = { url: "https://calmatters.org/feed/", articlePath: calMattersPath,
+        imageHost: "i0.wp.com", featuredImagePath: "/calmatters.org/wp-content/uploads/" };
+      const first = await load(feed);
+      if (!first?.size || first.has(path)) return first?.get(path) || "";
+      const second = await load({ ...feed, url: feed.url + "?paged=2" });
+      return second?.get(path) || "";
+    }
     if (parsedArticle?.hostname === "mnews.sbs.co.kr" && parsedArticle.pathname === "/english/article.do") {
       // The mobile redirect drops the ID. The desktop page uses news_id in both identity tags.
       const id = parsedArticle.search.match(/^\?newsId=(N\d{10})$/)?.[1];
