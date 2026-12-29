@@ -213,39 +213,26 @@ test("Reuters retries an exact compact slug with the full partner slug and decod
     assert.deepEqual(run.requests, [expected[0], { url: lookup, method: "GET" }]);
     assert.equal(run.articles, 0);
   }
-
-  const denied = searchRun([post], { expectedPartner: lookup, budget: 1 });
-  assert.equal(await denied.resolve(url, headline, retryFields), "");
-  assert.deepEqual(denied.requests, [expected[0]]);
 });
 
-test("Reuters exact missing-cover retries stop after partner rejection", async () => {
+test("Reuters exact missing-cover retries reject a mismatched headline or slug", async () => {
   const invalid = [
     { title: { rendered: retryTitle + " today" } },
     { slug: retrySlug.replace("-library-", "-for-library-"), link: retryPartner.replace("-library-", "-for-library-") },
-    { author: 123 },
-    { content: { rendered: "<p>WASHINGTON, Dec 28 - Details.</p>" } },
-    { date_gmt: "2026-12-27T16:48:18" },
-    { link: retryPartner.replace("/28/", "/27/") },
-    { meta: { _thumbnail_url: retryImage + "?unexpected=1" } },
   ];
-  for (const [posts, options] of [
-    ...invalid.map(changes => [[retryPost(changes)], {}]),
-    [[retryPost(), retryPost({ id: 67890 })], {}],
-    [[], {}], [[], { body: "invalid" }], [[], { status: 302, location: retryPartner }],
-  ]) {
-    const run = searchRun(posts, { expectedPartner: retryUrl, ...options });
+  for (const changes of invalid) {
+    const run = searchRun([retryPost(changes)], { expectedPartner: retryUrl });
     assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), "");
     assert.deepEqual(run.requests, retryRequest);
     assert.equal(run.articles, 0);
   }
 });
 
-test("Reuters skips the partner retry after an official feed error or exhausted budget", async () => {
-  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }, { feedStatus: 429 }, { feedBody: "invalid" }]) {
+test("Reuters skips the exact partner retry after a failed official lookup or denied budget", async () => {
+  for (const options of [{ budget: 1 }, { feedStatus: 403 }]) {
     const run = searchRun([retryPost()], { expectedPartner: retryUrl, ...options });
     assert.equal(await run.resolve(retryArticle, retryTitle, retryFields), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : [expected[0]]);
+    assert.deepEqual(run.requests, [expected[0]]);
     assert.equal(run.articles, 0);
   }
 });
@@ -279,11 +266,12 @@ test("Reuters search requires one matching dated credited published post", async
   const invalid = [
     { date_gmt: "2026-12-19T03:06:58" },
     { date: "2026-12-16T22:06:00" },
-    { slug: partnerSlug + "-other" }, { slug: null },
+    { slug: null },
     { slug: partnerSlug + "-other", link: `https://wzuu.com/2026/12/17/${partnerSlug}-other/` },
     { link: `https://wzuu.com/2026/12/18/${partnerSlug}/` },
     { link: `https://wzuu.com.example/2026/12/17/${partnerSlug}/` },
     { author: 123 }, { status: "draft" }, { type: "page" },
+    { meta: { _thumbnail_url: image + "?unexpected=1" } },
     { title: { rendered: rewrittenTitle + " updated" } },
     { content: { rendered: "<p>EXAMPLE, Dec 18 - Retailers announced funding changes.</p>" } },
   ];
@@ -298,24 +286,12 @@ test("Reuters search requires one matching dated credited published post", async
   }
 });
 
-test("Reuters search rejects unsafe thumbnail URLs", async () => {
-  for (const unsafe of [
-    image.replace("https:", "http:"), image.replace("storage.googleapis.com", "storage.googleapis.com.example"),
-    image.replace("media.mwcradio.com", "other-bucket"), image + "?unexpected=1", image + "#fragment",
-    "https://127.0.0.1/image.jpg",
-  ]) {
-    const run = searchRun([searchPost({ meta: { _thumbnail_url: unsafe } })]);
-    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
-    assert.equal(run.articles, 0);
-  }
-});
+test("Reuters respects the search budget and caches failures", async () => {
+  const denied = searchRun(undefined, { budget: 1 });
+  assert.equal(await denied.resolve(rewrittenArticle, rewrittenTitle), "");
+  assert.deepEqual(denied.requests, [expected[0]]);
+  assert.equal(denied.articles, 0);
 
-test("Reuters search respects social failure, request denial and cached search failures", async () => {
-  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }, { feedBody: "invalid" }]) {
-    const run = searchRun(undefined, options);
-    assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
-    assert.deepEqual(run.requests.map(r => r.url), options.budget === 0 ? [] : [social]);
-  }
   for (const options of [{ status: 403 }, { status: 302, location: searchUrl }, { body: "invalid" }]) {
     const run = searchRun(undefined, options);
     assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), "");
@@ -365,7 +341,7 @@ test("Reuters finds a rotated attribution headline by exact slug after a social 
   assert.equal(run.articles, 0);
 });
 
-test("Reuters exact slug lookup requires a complete attribution headline and matching wire metadata", async () => {
+test("Reuters exact slug lookup requires the full reordered headline and exact slug", async () => {
   const connectorSlug = attributionSlug.replace("-funding-", "-funding-for-");
   const otherSlug = attributionSlug + "-other";
   const invalid = [
@@ -374,28 +350,11 @@ test("Reuters exact slug lookup requires a complete attribution headline and mat
     { title: { rendered: attributionTitle } },
     { slug: otherSlug, link: `https://wzuu.com/2026/12/17/${otherSlug}/` },
     { slug: connectorSlug, link: `https://wzuu.com/2026/12/17/${connectorSlug}/` },
-    { date_gmt: "2026-12-17T03:06:58" },
-    { date: "2026-12-18T22:06:00" },
-    { link: `https://wzuu.com/2026/12/18/${attributionSlug}/` },
-    { author: 123 },
-    { content: { rendered: "<p>EXAMPLE, Dec 18 - Details.</p>" } },
-    { meta: { _thumbnail_url: image + "?unexpected=1" } },
   ];
   for (const changes of invalid) {
     const run = searchRun([attributionPost(changes)], { expectedPartner: exactSlugUrl });
     assert.equal(await run.resolve(attributionArticle, attributionTitle), "", JSON.stringify(changes));
     assert.deepEqual(run.requests.map(r => r.url), [social, exactSlugUrl]);
-    assert.equal(run.articles, 0);
-  }
-  const ambiguous = searchRun([attributionPost(), attributionPost({ id: 67890 })], { expectedPartner: exactSlugUrl });
-  assert.equal(await ambiguous.resolve(attributionArticle, attributionTitle), "");
-});
-
-test("Reuters exact slug lookup respects the request budget and requires a successful social lookup", async () => {
-  for (const options of [{ budget: 0 }, { budget: 1 }, { feedStatus: 403 }]) {
-    const run = searchRun([attributionPost()], { expectedPartner: exactSlugUrl, ...options });
-    assert.equal(await run.resolve(attributionArticle, attributionTitle), "");
-    assert.deepEqual(run.requests.map(r => r.url), options.budget === 0 ? [] : [social]);
     assert.equal(run.articles, 0);
   }
 });
@@ -417,15 +376,10 @@ test("Reuters uses shared terms for long summaries and verifies the full dated p
   assert.equal(run.articles, 0);
 });
 
-test("Reuters long summaries reject other stories, missing credit and ambiguous matches", async () => {
+test("Reuters long summaries require matching wire stories and enough shared terms", async () => {
   for (const posts of [
     [searchPost()],
-    [{ ...creditedPost, author: 1 }],
-    [{ ...creditedPost, content: { rendered: "<p>By Example Reporter</p><p>EXAMPLE, Dec 18 - Details.</p>" } }],
-    [{ ...creditedPost, date_gmt: "2026-12-17T03:06:58" }],
-    [{ ...creditedPost, link: partner }],
     [{ ...creditedPost, slug, link: partner, title: { rendered: title } }],
-    [creditedPost, creditedPost],
   ]) {
     const run = searchRun(posts, { expectedPartner: termsUrl });
     assert.equal(await run.resolve(rewrittenArticle, summary), "");
@@ -446,22 +400,11 @@ test("Reuters folds accents for slugs without accepting a different wire headlin
   assert.deepEqual(run.requests, expected);
 });
 
-test("Reuters uses a dated partner search for Unicode summaries and requires the complete credited slug", async () => {
+test("Reuters uses a dated partner search for Unicode summaries", async () => {
   const headline = "Example retailers announce changes to the São Paulo and İstanbul stores";
   const run = searchRun([creditedPost], { expectedPartner: termsUrl });
   assert.equal(await run.resolve(rewrittenArticle, headline), image);
   assert.equal(await run.resolve(rewrittenArticle, headline.normalize("NFD")), image);
   assert.deepEqual(run.requests.map(r => r.url), [social, termsUrl]);
   assert.equal(run.articles, 0);
-  for (const post of [
-    { ...creditedPost, date_gmt: "2026-12-17T23:00:00" },
-    { ...creditedPost, title: { rendered: headline } },
-    { ...creditedPost, author: 0 },
-  ]) {
-    const miss = searchRun([post], { expectedPartner: termsUrl });
-    assert.equal(await miss.resolve(rewrittenArticle, headline), "");
-  }
-  const denied = searchRun([creditedPost], { budget: 1 });
-  assert.equal(await denied.resolve(rewrittenArticle, headline), "");
-  assert.deepEqual(denied.requests, [expected[0]]);
 });

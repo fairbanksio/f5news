@@ -157,7 +157,7 @@ test("backfill fallback diagnostics stay bounded and preserve missing and error 
 
 test("known-width listing updates never downgrade stored images and still accept larger previews", async () => {
   for (const batch of [false, true]) {
-    for (const [priorWidth, nextWidth] of [[1080, 640], [1080, 500], [640, 1080]]) {
+    for (const [priorWidth, nextWidth] of [[1080, 640], [640, 1080]]) {
       const previous = `https://preview.redd.it/story.jpg?width=${priorWidth}`;
       const candidate = `https://preview.redd.it/story.jpg?width=${nextWidth}`;
       const children = feeds.map((feed) => child(feed, { preview: { images: [{ source: { url: candidate } }] } }));

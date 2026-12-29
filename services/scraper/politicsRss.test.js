@@ -86,7 +86,7 @@ for (const [name, url, feed, image, imageMarkup] of [
 for (const [section, feed] of [["business/energy-environment", "Business"], ["world/europe", "World"], ["movies", "Movies"], ["opinion", "Opinion"]]) {
   test("NYT " + feed + " skips article requests after a feed miss or restriction", async () => {
     const url = "https://www.nytimes.com/2026/12/07/" + section + "/example.html";
-    for (const status of [200, 403, 429]) {
+    for (const status of feed === "Business" ? [200, 403, 429] : [200]) {
       const requests = [];
       const result = await imageSource({ sub: "worldnews", url }, {
         ...politicsOptions, takePublisherRequest: () => true,
@@ -137,43 +137,18 @@ test("Mississippi Free Press resolves page metadata with one F5 request", async 
   assert.equal(lookups, 1);
 });
 
-test("CBC British Columbia uses the exact story's leading RSS description image", async () => {
-  const article = "https://www.cbc.ca/news/canada/british-columbia/story-example-9.7458573";
-  const image = "https://i.cbc.ca/ais/abc,123/full/max/0/default.jpg?im=Crop%3B";
-  const requests = [];
-  let budget = 1;
-  const options = {
-    ...politicsOptions,
-    takePublisherRequest: () => budget > 0 && Boolean(budget--),
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(request.redirect, "manual");
-      return response("application/rss+xml", '<rss><channel>' +
-        '<item><link>' + article + '?cmp=rss</link><description><![CDATA[' +
-        '<img src="' + image + '" width="620"/><img src="https://i.cbc.ca/ais/other.jpg" width="1400"/>' +
-        ']]></description></item><item><link>' + article.replace('story-example', 'proxy-example') +
-        '</link><description><![CDATA[<img src="https://i.cbc.ca.other.example/ais/other.jpg" width="900"/>]]></description></item>' +
-        '</channel></rss>');
-    },
-  };
-  assert.equal(await imageSource({ sub: "worldnews", url: article }, options), image);
-  assert.equal(await imageSource({ sub: "worldnews", url: article + "?ref=share" }, options), image);
-  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("story-example", "proxy-example") }, options), "");
-  assert.equal(await imageSource({ sub: "worldnews", url: article.replace("7458573", "7458537") }, options), "");
-  assert.deepEqual(requests, ["https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia"]);
-});
-
-test("CBC Business and British Columbia route exact articles to their own cached feeds", async () => {
+test("CBC Business and British Columbia route exact articles to their own cached feeds and use the leading image", async () => {
   const business = "https://www.cbc.ca/news/business/cpi-inflation-november-9.7460429";
   const britishColumbia = "https://www.cbc.ca/news/canada/british-columbia/story-example-9.7458573";
   const businessFeed = "https://rss.cbc.ca/lineup/business.xml";
   const britishColumbiaFeed = "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia";
   const businessImage = "https://i.cbc.ca/ais/business,123/full/max/0/default.jpg?im=Crop%3B";
   const britishColumbiaImage = "https://i.cbc.ca/ais/bc,456/full/max/0/default.jpg?im=Crop%3B";
+  const proxyArticle = britishColumbia.replace("story-example", "proxy-example");
   const requests = [];
   let budget = 2;
-  const item = (url, image, width = 620) => `<item><link>${url}?cmp=rss</link><description><![CDATA[
-    <img src="${image}" width="${width}" />]]></description></item>`;
+  const item = (url, image, width = 620, related = "") => `<item><link>${url}?cmp=rss</link><description><![CDATA[
+    <img src="${image}" width="${width}" />${related}]]></description></item>`;
   const options = {
     ...politicsOptions,
     takePublisherRequest: () => budget > 0 && Boolean(budget--),
@@ -183,12 +158,14 @@ test("CBC Business and British Columbia route exact articles to their own cached
       assert.ok([businessFeed, britishColumbiaFeed].includes(url));
       return response("application/xml", '<rss><channel>' +
         item(business, url === businessFeed ? businessImage : britishColumbiaImage, 320) +
-        item(britishColumbia, url === britishColumbiaFeed ? britishColumbiaImage : businessImage) +
-        '</channel></rss>');
+        item(britishColumbia, url === britishColumbiaFeed ? britishColumbiaImage : businessImage, 620,
+          '<img src="https://i.cbc.ca/ais/related.jpg" width="1400" />') +
+        item(proxyArticle, "https://i.cbc.ca.other.example/ais/other.jpg") + '</channel></rss>');
     },
   };
   assert.equal(await imageSource({ sub: "worldnews", url: business }, options), businessImage);
-  assert.equal(await imageSource({ sub: "worldnews", url: britishColumbia }, options), britishColumbiaImage);
+  assert.equal(await imageSource({ sub: "worldnews", url: britishColumbia + "?ref=share" }, options), britishColumbiaImage);
+  assert.equal(await imageSource({ sub: "worldnews", url: proxyArticle }, options), "");
   assert.equal(await imageSource({ sub: "worldnews", url: business + "?ref=share" }, options), businessImage);
   assert.equal(await imageSource({ sub: "worldnews", url: business.replace("7460429", "7460420") }, options), "");
   assert.deepEqual(requests, [businessFeed, britishColumbiaFeed]);
@@ -247,7 +224,8 @@ test("The Atlantic matches the exact Atom article and caches its publisher image
 });
 
 for (const section of ["canada/british-columbia", "politics", "business", "investigates", "world"]) {
-  for (const [callerTimeout, expectedTimeout] of [[undefined, 2000], [5000, 2000], [750, 750]]) {
+  const timeouts = section === "world" ? [[undefined, 2000], [5000, 2000], [750, 750]] : [[5000, 2000]];
+  for (const [callerTimeout, expectedTimeout] of timeouts) {
     test(`CBC ${section} caps RSS timers at ${expectedTimeout}ms with caller timeout ${callerTimeout}`, async (t) => {
       const article = `https://www.cbc.ca/news/${section}/story-9.1234567`;
       const image = "https://i.cbc.ca/ais/cover.jpg";

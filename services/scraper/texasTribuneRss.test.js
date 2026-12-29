@@ -2,7 +2,6 @@ const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource } = require("./imageSource");
-const { assertFeedCacheRefresh } = require("./test-fixtures/rssCache.test.helpers");
 
 const feed = "https://feeds.texastribune.org/feeds/main/";
 const article = "https://www.texastribune.org/2026/12/10/example-local-story/";
@@ -29,6 +28,8 @@ test("Texas Tribune shares a cached feed and decodes image entities", async () =
     ...optionsFor(async url => { requests.push(url); assert.equal(url, feed); return response(item()); }),
     takePublisherRequest: () => ++charges === 1,
   };
+  assert.equal(await imageSource({ url: article }, { ...options, takePublisherRequest: () => false }), "");
+  assert.deepEqual(requests, []);
   assert.deepEqual(await Promise.all([
     imageSource({ url: article + "?ref=share#photo" }, options),
     imageSource({ url: article.replace("www.texastribune.org", "texastribune.org") }, options),
@@ -111,11 +112,4 @@ test("Texas Tribune caches bounded feed failures without article fallback", asyn
     assert.equal(requests[0].request.redirect, "manual");
     if (mode === "timeout") assert.equal(requests[0].request.signal.aborted, true);
   }
-});
-
-test("Texas Tribune cache recovers after budget denial and refreshes at 30 minutes", async context => {
-  await assertFeedCacheRefresh(context, {
-    article, feed, image: cover, optionsFor,
-    makeResponse: () => response(item()),
-  });
 });

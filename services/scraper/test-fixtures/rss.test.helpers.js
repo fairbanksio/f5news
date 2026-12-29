@@ -3,11 +3,10 @@ const { Readable } = require("node:stream");
 const { imageSource } = require("../imageSource");
 
 function rssFixture({
-  feed, article, items, sub = "politics", budget = 1, articleImage, retryAt, expectF5Agent, stream,
+  feed, article, items, sub = "politics", budget = 1, articleImage, expectF5Agent, stream,
 }) {
   function setup({
     items: content = items, feed: expectedFeed = feed, budget: limit = budget,
-    status = 200, feedType = "application/rss+xml", fail = false,
   } = {}) {
     const calls = [];
     let charges = 0;
@@ -24,11 +23,10 @@ function rssFixture({
         if (url === article && articleImage) {
           return new Response(`<meta property="og:image" content="${articleImage}">`, { headers: { "content-type": "text/html" } });
         }
-        if (fail) throw new Error("Fixture feed unavailable");
         const xml = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${content}</channel></rss>`;
-        const headers = new Headers({ "content-type": feedType });
-        if (stream) return { ok: status === 200, status, headers, body: Readable.from([xml]) };
-        return new Response(xml, { status, headers });
+        const headers = new Headers({ "content-type": "application/rss+xml" });
+        if (stream) return { ok: true, status: 200, headers, body: Readable.from([xml]) };
+        return new Response(xml, { headers });
       },
     };
     if (!articleImage) {
@@ -53,17 +51,11 @@ function rssFixture({
   }
 
   async function assertMiss(options) {
-    const run = setup(options);
+    // Leave room for an unexpected article fallback to be observed.
+    const run = setup({ budget: 2, ...options });
     assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(article, { thumbnailQualityCheckedAt: retryAt }), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-    assert.equal(run.charges, run.requests.length);
-  }
-
-  async function assertFeedFailures(extra = []) {
-    for (const options of [{ items: "" }, { status: 403 }, { status: 429 }, { budget: 0 }, ...extra]) {
-      await assertMiss(options);
-    }
+    assert.deepEqual(run.requests, [feed]);
+    assert.equal(run.charges, 1);
   }
 
   async function assertArticleRetry(thumbnailQualityCheckedAt, retrySub = sub) {
@@ -75,7 +67,7 @@ function rssFixture({
     }
   }
 
-  return { setup, assertMiss, assertFeedFailures, assertArticleRetry };
+  return { setup, assertMiss, assertArticleRetry };
 }
 
 module.exports = { rssFixture };

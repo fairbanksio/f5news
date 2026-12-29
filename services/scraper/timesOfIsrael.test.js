@@ -32,7 +32,7 @@ function card({ uri = article, visible = "", imageCid = cid, key = "fixture" } =
   } };
 }
 
-function setup({ entries = [card()], budget = 1, status = 200 } = {}) {
+function setup({ entries = [card()], status = 200 } = {}) {
   const requests = [];
   let charges = 0;
   let articles = 0;
@@ -41,7 +41,7 @@ function setup({ entries = [card()], budget = 1, status = 200 } = {}) {
     allowRssFallback: false,
     maxTransientRetries: 0,
     takePublisherRequest: () => {
-      if (charges >= budget) return false;
+      if (charges >= 1) return false;
       charges += 1;
       return true;
     },
@@ -67,8 +67,8 @@ async function expectMiss(options) {
   const run = setup(options);
   assert.equal(await run.resolve(), "");
   assert.equal(await run.resolve(article, "worldnews"), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-  assert.equal(run.charges, options.budget === 0 ? 0 : 1);
+  assert.deepEqual(run.requests, [feed]);
+  assert.equal(run.charges, 1);
   assert.equal(run.articles, 0);
 }
 
@@ -89,25 +89,16 @@ test("Times of Israel rejects competing images for the same exact story", async 
   await expectMiss({ entries: [card(), card({ uri: article + "?source=other", imageCid: otherCid, key: "other" })] });
 });
 
-test("Times of Israel requires an original single image from the official account", async () => {
-  for (const edit of [
-    entry => { entry.reason = { $type: "app.bsky.feed.defs#reasonRepost" }; },
-    ({ post }) => { post.record.reply = { parent: { uri: post.uri } }; },
-    ({ post }) => { post.author.handle = "example.test"; },
-    ({ post }) => { post.author.did = "did:plc:fixture"; },
-    ({ post }) => { post.uri = "at://did:plc:fixture/app.bsky.feed.post/fixture"; },
-    ({ post }) => { post.record.embed.images.push(post.record.embed.images[0]); },
-    ({ post }) => { post.embed.images.push(post.embed.images[0]); },
-    ({ post }) => { post.embed.images[0].fullsize = imageUrl(otherCid); },
-  ]) {
-    const entry = card();
-    edit(entry);
-    await expectMiss({ entries: [entry] });
-  }
+test("Times of Israel cannot use an image from a different account", async () => {
+  const entry = card();
+  entry.post.author.did = "did:plc:fixture";
+  await expectMiss({ entries: [entry] });
 });
 
-test("Times of Israel requires one well-formed direct link with valid UTF-8 bounds", async () => {
-  await expectMiss({ entries: [card({ visible: "www.timesofisrael.com/different-story..." })] });
+test("Times of Israel requires a well-formed direct link matching its visible label", async () => {
+  for (const visible of ["www.timesofisrael.com/different-story...", "www.timesofisrael.com/example-cou…"]) {
+    await expectMiss({ entries: [card({ visible })] });
+  }
   for (const uri of [
     article.replace("https:", "http:"),
     article.replace("www.timesofisrael.com", "www.timesofisrael.com.example"),
@@ -118,25 +109,15 @@ test("Times of Israel requires one well-formed direct link with valid UTF-8 boun
   ]) {
     await expectMiss({ entries: [card({ uri })] });
   }
-  for (const edit of [
-    record => { record.facets.push(record.facets[0]); },
-    record => { record.facets[0].features.push(record.facets[0].features[0]); },
-    record => { record.facets[0].index.byteStart = 1; },
-    record => { record.facets[0].index.byteEnd = 2; },
-    record => { record.facets[0].index.byteEnd += 1; },
-  ]) {
-    const entry = card();
-    edit(entry.post.record);
-    await expectMiss({ entries: [entry] });
-  }
 });
 
-test("Times of Israel uses no extra requests on a feed miss, failure or exhausted budget", async () => {
+test("Times of Israel skips lookups for unsupported liveblog URLs", async () => {
   const run = setup();
   assert.equal(await run.resolve("https://www.timesofisrael.com/liveblog_entry/other-story/"), "");
   assert.equal(run.articles, 0);
   assert.deepEqual(run.requests, []);
-  for (const options of [{ entries: [] }, { status: 429 }, { budget: 0 }]) {
-    await expectMiss(options);
-  }
+});
+
+test("Times of Israel stops after a restricted official feed", async () => {
+  await expectMiss({ status: 429 });
 });

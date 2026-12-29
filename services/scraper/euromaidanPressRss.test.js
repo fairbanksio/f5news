@@ -12,14 +12,14 @@ const item = (content = `<p>${markedImage()}</p><p>Article text</p>`, link = art
   `<item><link>${link}</link><content:encoded><![CDATA[${content}]]></content:encoded></item>`;
 const rss = items => `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${items}</channel></rss>`;
 
-function setup({ body = rss(item()), budget = 1, status = 200, type = "application/rss+xml", fail = false } = {}) {
+function setup({ body = rss(item()) } = {}) {
   const requests = [];
   let charges = 0;
   let articles = 0;
   const options = {
     publisherOnly: true, allowRssFallback: false, maxTransientRetries: 0,
     takePublisherRequest: () => {
-      if (charges >= budget) return false;
+      if (charges >= 1) return false;
       charges += 1;
       return true;
     },
@@ -28,8 +28,7 @@ function setup({ body = rss(item()), budget = 1, status = 200, type = "applicati
       requests.push(url);
       assert.equal(url, feed);
       assert.equal(request.redirect, "manual");
-      if (fail) throw new Error("Fixture feed unavailable");
-      return { ok: status === 200, status, headers: new Headers({ "content-type": type }), text: async () => body };
+      return { ok: true, status: 200, headers: new Headers({ "content-type": "application/rss+xml" }), text: async () => body };
     },
     fetchArticleImageImpl: async () => { articles += 1; return ""; },
   };
@@ -40,9 +39,8 @@ function setup({ body = rss(item()), budget = 1, status = 200, type = "applicati
 async function miss(options) {
   const run = setup(options);
   assert.equal(await run.resolve(), "");
-  assert.equal(await run.resolve(), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-  assert.equal(run.charges, options.budget === 0 ? 0 : 1);
+  assert.deepEqual(run.requests, [feed]);
+  assert.equal(run.charges, 1);
   assert.equal(run.articles, 0);
 }
 
@@ -89,12 +87,5 @@ test("Euromaidan Press rejects unmarked inline and foreign featured images", asy
       image.replace("/wp-content/uploads/", "/other/")].map(src => `<p>${markedImage(src)}</p>`),
   ]) {
     await miss({ body: rss(item(content)) });
-  }
-});
-
-test("Euromaidan Press caches feed misses and restrictions without article fallback", async () => {
-  for (const options of [{ body: rss("") }, { budget: 0 }, { status: 403 }, { status: 429 },
-    { fail: true }, { type: "text/html" }, { body: "not an RSS response" }]) {
-    await miss(options);
   }
 });

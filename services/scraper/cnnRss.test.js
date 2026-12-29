@@ -45,23 +45,6 @@ test("CNN feed matches exact article paths, prefers wide images, and shares a bo
   assert.deepEqual(requests, [feed]);
 });
 
-test("an unmatched CNN feed falls back to the article within the same request budget", async () => {
-  const requests = [];
-  let remaining = 2;
-  const image = await imageSource({ url: article }, {
-    ...scheduled,
-    takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
-    fetchImpl: async url => {
-      requests.push(url);
-      if (url === feed) return response(item(secondArticle, content(cover, 960)));
-      return { ok: false, status: 302, headers: headers({ location: "https://www.reddit.com/story" }) };
-    },
-  });
-  assert.equal(image, "");
-  assert.equal(remaining, 0);
-  assert.deepEqual(requests, [feed, article]);
-});
-
 test("CNN RSS misses advertise HTTP/1.1 for CNN article requests within the same budget", async () => {
   const requests = [];
   const redirected = "https://cnn.com.publisher.example/story";

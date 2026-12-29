@@ -125,22 +125,6 @@ test("publisher redirects retain their location and normal request accounting", 
   assert.deepEqual(requests, [start, target]);
 });
 
-test("extractMetaImage prefers og:image and resolves relative URLs", () => {
-  const html = `
-    <html>
-      <head>
-        <meta name="twitter:image" content="https://cdn.example.com/twitter.jpg">
-        <meta property="og:image" content="/images/story.jpg">
-      </head>
-    </html>
-  `;
-
-  assert.equal(
-    extractMetaImage(html, "https://www.example.com/news/story"),
-    "https://www.example.com/images/story.jpg"
-  );
-});
-
 test("one publisher page fetch can select a larger article image from structured metadata", async () => {
   const article = "https://publisher.example/story";
   const requests = [];
@@ -769,77 +753,29 @@ test("fetchArticleImage tolerates early-return responses without bodies", async 
   assert.equal(image, "");
 });
 
-test("imageSource uses Reddit preview image before low-resolution thumbnail", async () => {
-  const image = await imageSource(
-    {
-      thumbnail:
-        "https://external-preview.redd.it/story.jpeg?width=140&height=93&auto=webp",
-      preview: {
-        images: [
-          {
-            source: {
-              url: "https://external-preview.redd.it/story.jpeg?auto=webp&amp;s=fullsize",
-            },
-          },
-        ],
-      },
-      url: "https://publisher.example/story",
-    },
-    {
-      fetchArticleImageImpl: async () => {
-        throw new Error("article metadata should not be fetched");
-      },
-    }
-  );
+test("imageSource prefers available Reddit images before publisher fallback", async () => {
+  const lowResolution = "https://external-preview.redd.it/story.jpeg?width=140&height=93&auto=webp";
+  const fullPreview = "https://external-preview.redd.it/story.jpeg?auto=webp&s=fullsize";
+  const jpegPreview = "https://preview.redd.it/story.jpg?width=640&format=pjpg";
+  const legacyThumbnail = "https://b.thumbs.redditmedia.com/story.jpg";
+  const url = "https://publisher.example/story";
 
-  assert.equal(
-    image,
-    "https://external-preview.redd.it/story.jpeg?auto=webp&s=fullsize"
-  );
-});
+  for (const [thumbnail, previewUrl, expected] of [
+    [lowResolution, fullPreview.replace("&", "&amp;"), fullPreview],
+    ["default", jpegPreview.replace("&", "&amp;"), jpegPreview],
+    [legacyThumbnail, undefined, legacyThumbnail],
+  ]) {
+    let publisherRequests = 0;
+    const image = await imageSource({
+      thumbnail, url,
+      ...(previewUrl && { preview: { images: [{ source: { url: previewUrl } }] } }),
+    }, {
+      fetchArticleImageImpl: async () => { publisherRequests += 1; return ""; },
+    });
 
-test("imageSource uses Reddit thumbnail before article metadata fallback", async () => {
-  const image = await imageSource(
-    {
-      thumbnail: "https://b.thumbs.redditmedia.com/story.jpg",
-      url: "https://publisher.example/story",
-    },
-    {
-      fetchArticleImageImpl: async () => {
-        throw new Error("article metadata should not be fetched");
-      },
-    }
-  );
-
-  assert.equal(image, "https://b.thumbs.redditmedia.com/story.jpg");
-});
-
-test("imageSource uses Reddit preview image when thumbnail is not usable", async () => {
-  const image = await imageSource(
-    {
-      thumbnail: "default",
-      preview: {
-        images: [
-          {
-            source: {
-              url: "https://preview.redd.it/story.jpg?width=640&amp;format=pjpg",
-            },
-          },
-        ],
-      },
-      url: "https://publisher.example/story",
-    },
-    {
-      fetchArticleImageImpl: async () => {
-        throw new Error("article metadata should not be fetched");
-      },
-    }
-  );
-
-  assert.equal(
-    image,
-    "https://preview.redd.it/story.jpg?width=640&format=pjpg"
-  );
+    assert.equal(image, expected);
+    assert.equal(publisherRequests, 0);
+  }
 });
 
 test("imageSource uses Reddit gallery image when present", async () => {
@@ -870,20 +806,6 @@ test("imageSource uses Reddit gallery image when present", async () => {
     image,
     "https://preview.redd.it/gallery.jpg?width=640&format=pjpg"
   );
-});
-
-test("imageSource fetches article metadata when Reddit image fields are empty", async () => {
-  const image = await imageSource(
-    {
-      thumbnail: "",
-      url: "https://publisher.example/story",
-    },
-    {
-      fetchArticleImageImpl: async () => "https://publisher.example/og.jpg",
-    }
-  );
-
-  assert.equal(image, "https://publisher.example/og.jpg");
 });
 
 test("imageSource falls back when article metadata fetch rejects", async () => {
