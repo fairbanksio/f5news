@@ -201,13 +201,17 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
   if (changedLead && (original.length < 8 || !endings)) return "";
   if (!reordered && words.filter(word => word.length >= 4 && !original.includes(word)).length < 2) return "";
 
-  // A summary may differ from the wire headline. Limit broad searches to the partner's local dates.
+  // A long Reuters URL can end one word before the partner permalink.
+  const tail = original.slice(-2);
+  const truncated = !summary && !changedLead && !reordered && slug.length >= 70 &&
+    tail.every(word => word.length >= 5) && words.some((word, i) => word === tail[0] && words[i + 1] === tail[1]);
   let query = reordered ? "slug=" + slug : "search=" + encodeURIComponent(title);
-  if (summary || changedLead) {
+  if (summary || changedLead || truncated) {
+    const terms = truncated ? tail : shared.slice(0, 2);
     const published = Date.parse(date);
     if (!Number.isFinite(published)) return "";
     const midnight = offset => new Date(published + offset * 86400000).toISOString().slice(0, 19);
-    query = "search=" + encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
+    query = "search=" + encodeURIComponent(terms.join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
   }
   return wirePostCover(slug, date, load, query, (headline, partnerSlug, post) => {
     if (reordered) return headline.toLowerCase() === (speaker[2] + " says " + speaker[1]).toLowerCase();
@@ -219,10 +223,10 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
         isWireImage(post.meta?._thumbnail_url) && post.meta._thumbnail_url.includes("/" + stamp);
     }
     return summary ? wireWords(headline).join("-") === partnerSlug : headline === title;
-  });
+  }, truncated);
 };
 
-const wirePostCover = async (slug, date, load, query, matchesHeadline) => {
+const wirePostCover = async (slug, date, load, query, matchesHeadline, allowTruncation = false) => {
   const posts = await load({
     url: "https://wzuu.com/wp-json/wp/v2/posts?" + query + "&per_page=2",
     json: true, parse: JSON.parse,
@@ -232,8 +236,12 @@ const wirePostCover = async (slug, date, load, query, matchesHeadline) => {
     if (post?.status !== "publish" || post.type !== "post" || post.author !== WZUU_REUTERS_AUTHOR ||
         !/^(?:<p>By [^<]{1,150}<\/p>\s*)?<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) ||
         typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
-        typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
-        (post.slug !== slug && (query.startsWith("slug=") || compactSlug(post.slug.split("-")) !== slug))) return false;
+        typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug)) return false;
+    if (post.slug !== slug) {
+      if (query.startsWith("slug=")) return false;
+      const compact = compactSlug(post.slug.split("-"));
+      if (compact !== slug && !(allowTruncation && compact.replace(/-[a-z0-9]+$/, "") === slug)) return false;
+    }
     if (!matchesHeadline(wireTitle(post.title?.rendered), post.slug, post)) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;

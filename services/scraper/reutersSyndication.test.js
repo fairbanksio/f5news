@@ -426,6 +426,67 @@ test("Reuters uses a dated partner search for Unicode summaries", async () => {
   assert.equal(run.articles, 0);
 });
 
+const truncatedSlug = "example-council-reviews-technical-reports-neighborhood-housing-permits";
+const truncatedArticle = `https://www.reuters.com/world/example/${truncatedSlug}-2026-12-18/`;
+const truncatedTitle = "Example council plans changes to housing permits, authorizes safety inspections";
+const longerPartnerSlug = truncatedSlug.replace("-neighborhood-", "-in-neighborhood-") + "-applications";
+const truncatedSearchUrl = termsUrl.replace("example%20retailers", "housing%20permits");
+
+function truncatedPost(partnerSlug = longerPartnerSlug, headline = truncatedTitle) {
+  return searchPost({
+    slug: partnerSlug, link: `https://wzuu.com/2026/12/17/${partnerSlug}/`,
+    title: { rendered: headline },
+  });
+}
+
+test("Reuters verifies one trailing partner slug word with an exact revised headline", async () => {
+  assert.equal(truncatedSlug.length, 70);
+  const run = searchRun([truncatedPost()], { expectedPartner: truncatedSearchUrl });
+  assert.equal(await run.resolve(truncatedArticle, truncatedTitle), image);
+  assert.deepEqual(run.requests.map(request => request.url), [social, truncatedSearchUrl]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters rejects truncated slug results with an altered headline or permalink or multiple matches", async () => {
+  const post = truncatedPost();
+  const invalid = [
+    [truncatedPost(longerPartnerSlug, truncatedTitle.replace("changes", "delays"))],
+    [truncatedPost(longerPartnerSlug.replace("-reports-", "-recommendations-"))],
+    [truncatedPost(longerPartnerSlug + "-today")],
+    [post, { ...post, id: 98765 }],
+  ];
+  for (const posts of invalid) {
+    const run = searchRun(posts, { expectedPartner: truncatedSearchUrl });
+    assert.equal(await run.resolve(truncatedArticle, truncatedTitle), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, truncatedSearchUrl]);
+  }
+});
+
+test("Reuters still requires the full compacted slug for shorter URLs, separated terms, and summaries", async () => {
+  const shorterSlug = truncatedSlug.replace("technical", "detailed");
+  const separatedTitle = truncatedTitle.replace("housing permits", "housing and permits");
+  const longSummary = `${truncatedTitle}. ${summary}`;
+  const exactSearch = headline => searchUrl.replace(encodeURIComponent(rewrittenTitle), encodeURIComponent(headline));
+  for (const [url, headline, post, expectedPartner] of [
+    [
+      truncatedArticle.replace(truncatedSlug, shorterSlug), truncatedTitle,
+      truncatedPost(longerPartnerSlug.replace("technical", "detailed")), exactSearch(truncatedTitle),
+    ],
+    [
+      truncatedArticle, separatedTitle,
+      truncatedPost(longerPartnerSlug, separatedTitle), exactSearch(separatedTitle),
+    ],
+    [
+      truncatedArticle, longSummary, truncatedPost(longerPartnerSlug, longerPartnerSlug.replaceAll("-", " ")),
+      termsUrl.replace("example%20retailers", "example%20council"),
+    ],
+  ]) {
+    const run = searchRun([post], { expectedPartner });
+    assert.equal(await run.resolve(url, headline), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, expectedPartner]);
+  }
+});
+
 const changedLeadSlug = "directors-library-trustees-review-budget-delays-ahead-vote";
 const changedLeadArticle = `https://www.reuters.com/world/example/${changedLeadSlug}-2026-12-18/`;
 const changedLeadTitle = "Mayor says library faces budget delays, cites equipment failure";
