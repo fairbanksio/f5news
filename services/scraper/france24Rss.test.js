@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
-const { Readable } = require("node:stream");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://www.france24.com/en/americas/rss";
 const article = "https://www.france24.com/en/americas/20260101-example-story";
@@ -10,35 +9,14 @@ const thumbnail = (url = photo) => `<media:thumbnail url="${url}"/>`;
 const enclosure = (url = photo, type = "image/jpeg") => `<enclosure url="${url}" type="${type}" length="0"/>`;
 const item = (media = thumbnail() + enclosure(), url = article) => `<item><link>${url}</link>${media}</item>`;
 
-function setup({ content = item(), status = 200, budget = 1, expectedFeed = feed } = {}) {
-  const requests = [];
-  let charges = 0;
-  const options = {
-    publisherOnly: true, allowRssFallback: false, maxTransientRetries: 0,
-    takePublisherRequest: () => {
-      if (charges >= budget) return false;
-      charges += 1;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(url, expectedFeed);
-      assert.match(request.headers["User-Agent"], /^F5News\//);
-      assert.equal(request.redirect, "manual");
-      return { ok: status === 200, status, headers: new Headers({ "content-type": "application/rss+xml" }),
-        body: Readable.from([`<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>${content}</channel></rss>`]) };
-    },
-  };
-  return { requests, get charges() { return charges; },
-    resolve: (url = article) => imageSource({ sub: "politics", url }, options) };
-}
+const { setup, assertFeedFailures } = rssFixture({
+  feed, article, items: item(), stream: true, expectF5Agent: true,
+});
 
 test("France 24 caches exact Americas story matches within one publisher lookup", async () => {
   const second = article.replace("example-story", "second-story");
   const secondPhoto = photo.replace("example.jpg", "second.png");
-  const run = setup({ content: item() + item(thumbnail(secondPhoto) + enclosure(secondPhoto, "image/png"), second) });
+  const run = setup({ items: item() + item(thumbnail(secondPhoto) + enclosure(secondPhoto, "image/png"), second) });
   assert.equal(await run.resolve(article + "?source=share"), photo);
   assert.equal(await run.resolve(second), secondPhoto);
   assert.equal(await run.resolve(article.replace("example-story", "another-story")), "");
@@ -56,7 +34,7 @@ test("France 24 Europe caches its own section and rejects ambiguous or mismatche
     [match + match, ""],
     [item(thumbnail() + enclosure(photo.replace("example.jpg", "other.jpg")), europe), ""],
   ]) {
-    const run = setup({ content, expectedFeed });
+    const run = setup({ items: content, feed: expectedFeed });
     assert.equal(await run.resolve(europe), expected);
     assert.equal(await run.resolve(europe + "?share=1"), expected);
     assert.deepEqual(run.requests, [expectedFeed]);
@@ -73,7 +51,7 @@ test("France 24 rejects duplicate stories and ambiguous or inexact feed links", 
     item(undefined, article.replace("/americas/", "/europe/")),
     item(undefined, article.replace("www.france24.com", "www.france24.com.example")),
   ]) {
-    const run = setup({ content });
+    const run = setup({ items: content });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
   }
@@ -94,18 +72,10 @@ test("France 24 requires one agreeing thumbnail and image enclosure on the publi
     thumbnail(otherPath) + enclosure(otherPath),
     thumbnail(small) + enclosure(small),
   ]) {
-    const run = setup({ content: item(media) });
+    const run = setup({ items: item(media) });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
   }
 });
 
-test("France 24 stays within budget when the feed is missing or restricted", async () => {
-  for (const options of [{ content: "" }, { status: 403 }, { status: 429 }, { budget: 0 }]) {
-    const run = setup(options);
-    assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-    assert.equal(run.charges, options.budget === 0 ? 0 : 1);
-  }
-});
+test("France 24 stays within budget when the feed is missing or restricted", () => assertFeedFailures());

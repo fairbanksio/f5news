@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource } = require("./imageSource");
+const { assertFeedCacheRefresh } = require("./test-fixtures/rssCache.test.helpers");
 
 const feed = "https://www.pbs.org/newshour/feeds/rss/politics";
 const article = "https://www.pbs.org/newshour/politics/example";
@@ -87,36 +88,11 @@ test("PBS World shares one lookup and skips unmatched or ambiguous stories", asy
   assert.equal(charges, 1);
 });
 
-test("an exhausted publisher budget leaves PBS available for a later run", async () => {
-  let requests = 0;
-  const options = optionsFor(async url => {
-    requests += 1;
-    assert.equal(url, feed);
-    return response(item(article));
+test("PBS cache recovers after budget denial and refreshes at 30 minutes", async context => {
+  await assertFeedCacheRefresh(context, {
+    article, feed, image, optionsFor,
+    makeResponse: () => response(item(article)),
   });
-  assert.equal(await imageSource({ url: article }, { ...options, takePublisherRequest: () => false }), "");
-  assert.equal(requests, 0);
-  assert.equal(await imageSource({ url: article }, { ...options, takePublisherRequest: () => true }), image);
-  assert.equal(requests, 1);
-});
-
-test("PBS cache refreshes after 30 minutes and charges each fetch to the budget", async context => {
-  let now = Date.now();
-  context.mock.method(Date, "now", () => now);
-  let requests = 0;
-  let charges = 0;
-  const options = {
-    ...optionsFor(async () => { requests += 1; return response(item(article)); }),
-    takePublisherRequest: () => { charges += 1; return true; },
-  };
-  assert.equal(await imageSource({ url: article }, options), image);
-  now += 30 * 60_000 - 1;
-  assert.equal(await imageSource({ url: article }, options), image);
-  assert.equal(requests, 1);
-  now += 1;
-  assert.equal(await imageSource({ url: article }, options), image);
-  assert.equal(requests, 2);
-  assert.equal(charges, 2);
 });
 
 test("PBS does not accept spoofed article hosts or unsafe feed image URLs", async () => {

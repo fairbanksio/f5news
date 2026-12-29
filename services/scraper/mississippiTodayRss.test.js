@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
-const { Readable } = require("node:stream");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://mississippitoday.org/feed/";
 const article = "https://mississippitoday.org/2026/01/02/example-story/";
@@ -12,34 +11,9 @@ const figure = (src = photo, srcset = "", classes = "attachment-rss-image-size w
 const item = (html = figure(), url = article) =>
   `<item><link>${url}</link><content:encoded><![CDATA[${html}]]></content:encoded></item>`;
 
-function setup({ entries = item(), status = 200, budget = 1 } = {}) {
-  const requests = [];
-  const articleRequests = [];
-  let charges = 0;
-  const options = {
-    publisherOnly: true, allowRssFallback: false, maxTransientRetries: 0,
-    takePublisherRequest() {
-      if (charges >= budget) return false;
-      charges += 1;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchArticleImageImpl: async url => { articleRequests.push(url); return ""; },
-    fetchImpl: async (url, request) => {
-      requests.push([url, request.redirect]);
-      return { ok: status === 200, status, headers: new Headers({ "content-type": "application/rss+xml" }),
-        body: Readable.from([`<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${entries}</channel></rss>`]) };
-    },
-  };
-  return {
-    resolve: (url = article) => imageSource({ sub: "news", url }, options),
-    verifyRequests(expected = [[feed, "manual"]]) {
-      assert.deepEqual(requests, expected);
-      assert.deepEqual(articleRequests, []);
-      assert.equal(charges, expected.length);
-    },
-  };
-}
+const { setup, assertMiss, assertFeedFailures } = rssFixture({
+  feed, article, items: item(), stream: true, sub: "news",
+});
 
 test("Mississippi Today selects the widest trusted featured image and shares one cached request", async () => {
   const secondArticle = article.replace("example-story", "second-story");
@@ -47,11 +21,12 @@ test("Mississippi Today selects the widest trusted featured image and shares one
   const largest = photo.replace(".jpeg", "-1400x945.jpeg");
   const offsite = photo.replace("cdn.mississippitoday.org", "cdn.mississippitoday.org.example");
   const srcset = `${offsite} 2000w, ${small} 320w, ${largest} 1400w`;
-  const run = setup({ entries: item(figure(photo, srcset), article + "?utm_medium=rss") + item(figure(secondPhoto), secondArticle) });
+  const run = setup({ items: item(figure(photo, srcset), article + "?utm_medium=rss") + item(figure(secondPhoto), secondArticle) });
   assert.equal(await run.resolve(article.slice(0, -1) + "?ref=share"), largest);
   assert.equal(await run.resolve(secondArticle), secondPhoto);
   assert.equal(await run.resolve(article.replace("example-story", "another-story")), "");
-  run.verifyRequests();
+  assert.deepEqual(run.requests, [feed]);
+  assert.equal(run.charges, 1);
 });
 
 test("Mississippi Today skips unclear or unrelated RSS entries", async () => {
@@ -62,9 +37,7 @@ test("Mississippi Today skips unclear or unrelated RSS entries", async () => {
     item().replace("</link>", `</link><link>${article}</link>`),
     item(figure(), article.replace("/01/02/", "/01/03/")),
   ]) {
-    const run = setup({ entries });
-    assert.equal(await run.resolve(), "");
-    run.verifyRequests();
+    await assertMiss({ items: entries });
   }
 });
 
@@ -76,17 +49,8 @@ test("Mississippi Today requires the leading marked image and a safe publisher u
     figure(photo.replace("https:", "http:")),
     figure(photo.replace("cdn.mississippitoday.org", "cdn.mississippitoday.org.example")),
   ]) {
-    const run = setup({ entries: item(html) });
-    assert.equal(await run.resolve(), "");
-    run.verifyRequests();
+    await assertMiss({ items: item(html) });
   }
 });
 
-test("Mississippi Today caches misses and stays within the shared lookup budget", async () => {
-  for (const config of [{ entries: "" }, { status: 403 }, { status: 429 }, { budget: 0 }]) {
-    const run = setup(config);
-    assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(), "");
-    run.verifyRequests(config.budget === 0 ? [] : undefined);
-  }
-});
+test("Mississippi Today caches misses and stays within the shared lookup budget", () => assertFeedFailures());

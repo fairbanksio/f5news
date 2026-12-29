@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
-const { Readable } = require("node:stream");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://lawandcrime.com/feed/";
 const article = "https://lawandcrime.com/high-profile/example-story/";
@@ -11,35 +10,14 @@ const photo = (src = image, width = 1280) =>
 const item = (html = photo(), link = article) =>
   `<item><link>${link}</link><content:encoded><![CDATA[${html}]]></content:encoded></item>`;
 
-function setup({ content = item(), status = 200, type = "application/rss+xml", budget = 1, fail = false } = {}) {
-  const requests = [];
-  let charges = 0;
-  const options = {
-    publisherOnly: true, allowRssFallback: false, maxTransientRetries: 0,
-    takePublisherRequest: () => {
-      if (charges >= budget) return false;
-      charges += 1;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(url, feed);
-      assert.equal(request.redirect, "manual");
-      if (fail) throw new Error("Fixture feed unavailable");
-      return { ok: status === 200, status, headers: new Headers({ "content-type": type }),
-        body: Readable.from([`<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${content}</channel></rss>`]) };
-    },
-  };
-  return { requests, get charges() { return charges; },
-    resolve: (url = article, sub = "politics") => imageSource({ sub, url }, options) };
-}
+const { setup, assertFeedFailures } = rssFixture({
+  feed, article, items: item(), stream: true,
+});
 
 test("Law & Crime caches exact story covers within one publisher lookup", async () => {
   const run = setup();
   assert.equal(await run.resolve(article + "?source=share"), image);
-  assert.equal(await run.resolve(article.replace(/\/$/, ""), "news"), image);
+  assert.equal(await run.resolve(article.replace(/\/$/, ""), { sub: "news" }), image);
   assert.equal(await run.resolve(article.replace("example-story", "missing-story")), "");
   assert.equal(await run.resolve(article.replace("high-profile", "crime")), "");
   assert.deepEqual(run.requests, [feed]);
@@ -50,7 +28,7 @@ test("Law & Crime accepts its trusted image shards and published image formats",
   for (const shard of [21, 22, 23, 24]) {
     for (const extension of ["jpg", "png", "webp"]) {
       const src = image.replace("am23", `am${shard}`).replace(".jpg", `.${extension}`);
-      const run = setup({ content: item(photo(src, 320)) });
+      const run = setup({ items: item(photo(src, 320)) });
       assert.equal(await run.resolve(), src);
       assert.deepEqual(run.requests, [feed]);
     }
@@ -67,7 +45,7 @@ test("Law & Crime rejects inline, unmarked and mismatched caption images", async
     photo().replace("<img", "<span><img").replace(" /><p", " /></span><p"),
     photo(image, 140),
   ]) {
-    const run = setup({ content: item(html) });
+    const run = setup({ items: item(html) });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
   }
@@ -81,7 +59,7 @@ test("Law & Crime rejects unsafe or unrelated image URLs", async () => {
     image.replace("/lc/cnt/uploads/", "/images/"), image.replace("2026/09/", "other/"),
     image.replace(".jpg", ".svg"),
   ]) {
-    const run = setup({ content: item(photo(src)) });
+    const run = setup({ items: item(photo(src)) });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
   }
@@ -94,22 +72,15 @@ test("Law & Crime rejects ambiguous or mismatched feed entries", async () => {
     item(photo(), article.replace("lawandcrime.com", "lawandcrime.com.example")),
     item(photo(), article.replace("high-profile", "crime")),
   ]) {
-    const run = setup({ content });
+    const run = setup({ items: content });
     assert.equal(await run.resolve(), "");
     assert.deepEqual(run.requests, [feed]);
   }
 });
 
 test("Law & Crime caches misses and restrictions without extra requests", async () => {
-  for (const options of [
-    { content: "" }, { status: 403 }, { status: 429 }, { type: "text/html" },
-    { fail: true }, { budget: 0 },
-    { content: item().replace("</item>", " ".repeat(256 * 1024) + "</item>") },
-  ]) {
-    const run = setup(options);
-    assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-    assert.equal(run.charges, options.budget === 0 ? 0 : 1);
-  }
+  await assertFeedFailures([
+    { feedType: "text/html" }, { fail: true },
+    { items: item().replace("</item>", " ".repeat(256 * 1024) + "</item>") },
+  ]);
 });

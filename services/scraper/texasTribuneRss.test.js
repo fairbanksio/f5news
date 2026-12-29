@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource } = require("./imageSource");
+const { assertFeedCacheRefresh } = require("./test-fixtures/rssCache.test.helpers");
 
 const feed = "https://feeds.texastribune.org/feeds/main/";
 const article = "https://www.texastribune.org/2026/12/10/example-local-story/";
@@ -86,15 +87,6 @@ test("Texas Tribune accepts only safe publisher media URLs and image MIME types"
   }
 });
 
-test("Texas Tribune budget denial does not poison its feed cache", async () => {
-  let requests = 0;
-  const options = optionsFor(async url => { requests += 1; assert.equal(url, feed); return response(item()); });
-  assert.equal(await imageSource({ url: article }, { ...options, takePublisherRequest: () => false }), "");
-  assert.equal(requests, 0);
-  assert.equal(await imageSource({ url: article }, options), cover);
-  assert.equal(requests, 1);
-});
-
 test("Texas Tribune caches bounded feed failures without article fallback", async () => {
   for (const mode of ["failure", "redirect", "denied", "timeout", "miss"]) {
     const requests = [];
@@ -121,21 +113,9 @@ test("Texas Tribune caches bounded feed failures without article fallback", asyn
   }
 });
 
-test("Texas Tribune refreshes cached feeds after 30 minutes", async context => {
-  let now = Date.now();
-  context.mock.method(Date, "now", () => now);
-  let charges = 0;
-  let requests = 0;
-  const options = {
-    ...optionsFor(async () => { requests += 1; return response(item()); }),
-    takePublisherRequest: () => { charges += 1; return true; },
-  };
-  assert.equal(await imageSource({ url: article }, options), cover);
-  now += 30 * 60_000 - 1;
-  assert.equal(await imageSource({ url: article }, options), cover);
-  assert.equal(requests, 1);
-  now += 1;
-  assert.equal(await imageSource({ url: article }, options), cover);
-  assert.equal(requests, 2);
-  assert.equal(charges, 2);
+test("Texas Tribune cache recovers after budget denial and refreshes at 30 minutes", async context => {
+  await assertFeedCacheRefresh(context, {
+    article, feed, image: cover, optionsFor,
+    makeResponse: () => response(item()),
+  });
 });

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://www.washingtontimes.com/rss/headlines/news/politics/";
 const article = "https://www.washingtontimes.com/news/2026/dec/8/example-moss-survey/";
@@ -14,44 +14,9 @@ const enclosure = (url = image, type = "image/jpeg") => `<enclosure url="${url}"
 const item = ({ url = article, photo = image, links = tag("link", url), guid = tag("guid", url),
   mediaTags = media(photo), enclosures = enclosure(photo) } = {}) => `<item>${links}${guid}${mediaTags}${enclosures}</item>`;
 
-function setup({ items = item(), budget = 2, status = 200 } = {}) {
-  const requests = [];
-  let charges = 0;
-  let articleRequests = 0;
-  const xml = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>${items}</channel></rss>`;
-  const options = {
-    publisherOnly: true,
-    allowRssFallback: false,
-    maxTransientRetries: 0,
-    takePublisherRequest: () => {
-      if (charges >= budget) return false;
-      charges++;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(request.redirect, "manual");
-      return new Response(xml, { status, headers: { "content-type": "application/rss+xml" } });
-    },
-    fetchArticleImageImpl: async () => { articleRequests++; return ""; },
-  };
-  return {
-    requests,
-    get charges() { return charges; },
-    get articleRequests() { return articleRequests; },
-    resolve: (url = article, sub = "politics") => imageSource({ url, sub }, options),
-  };
-}
-
-async function assertMiss(options) {
-  const run = setup(options);
-  assert.equal(await run.resolve(), "");
-  assert.equal(await run.resolve(), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-  assert.equal(run.charges, run.requests.length);
-  assert.equal(run.articleRequests, 0);
-}
+const { setup, assertMiss, assertFeedFailures } = rssFixture({
+  feed, article, items: item(), budget: 2,
+});
 
 test("Washington Times matches exact dated Politics stories and caches the feed across cards", async () => {
   const run = setup({ items: item() + item({ url: otherArticle, photo: otherImage }) });
@@ -60,12 +25,12 @@ test("Washington Times matches exact dated Politics stories and caches the feed 
   assert.equal(await run.resolve(article.replace("moss", "lichen")), "");
   assert.deepEqual(run.requests, [feed]);
   assert.equal(run.charges, 1);
-  assert.equal(run.articleRequests, 0);
 
   const otherFeed = setup();
-  assert.equal(await otherFeed.resolve(article, "news"), "");
-  assert.equal(await otherFeed.resolve(article, "worldnews"), "");
-  assert.deepEqual(otherFeed.requests, []);
+  assert.equal(await otherFeed.resolve(article, { sub: "news" }), "");
+  assert.equal(await otherFeed.resolve(article, { sub: "worldnews" }), "");
+  assert.deepEqual(otherFeed.fetches, []);
+  assert.deepEqual(otherFeed.requests, [article, article]);
 });
 
 test("Washington Times requires a single link and matching GUID in a unique item", async () => {
@@ -97,8 +62,4 @@ test("Washington Times requires one identical JPEG enclosure and correctly sized
   }
 });
 
-test("Washington Times caches feed failures and respects the publisher budget", async () => {
-  for (const options of [{ items: "" }, { status: 403 }, { status: 429 }, { budget: 0 }]) {
-    await assertMiss(options);
-  }
-});
+test("Washington Times caches feed failures and respects the publisher budget", () => assertFeedFailures());
