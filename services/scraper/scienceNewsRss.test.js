@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://www.sciencenews.org/feed";
 const article = "https://www.sciencenews.org/article/example-moss-survey";
@@ -15,61 +15,22 @@ const thumbnail = (url = image) => `<media:thumbnail url="${url}"/>`;
 const item = ({ links = linkTag(article), media = thumbnail() + enclosure() } = {}) =>
   `<item><title>Example Moss Survey</title>${links}${media}</item>`;
 
-function setup({ items = item(), budget = 1, status = 200 } = {}) {
-  const requests = [];
-  let charges = 0;
-  const options = {
-    publisherOnly: true,
-    allowRssFallback: false,
-    maxTransientRetries: 0,
-    takePublisherRequest: () => {
-      if (charges >= budget) return false;
-      charges += 1;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(request.redirect, "manual");
-      const xml = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>${items}</channel></rss>`;
-      return url === feed
-        ? new Response(xml, { status, headers: { "content-type": "application/rss+xml" } })
-        : new Response(`<meta property="og:image" content="${otherImage}">`, { headers: { "content-type": "text/html" } });
-    },
-  };
-  return {
-    requests,
-    get charges() { return charges; },
-    resolve: (url = article, thumbnailQualityCheckedAt, sub = "news") =>
-      imageSource({ url, sub, thumbnailQualityCheckedAt }, options),
-  };
-}
-
-async function rssMiss(options) {
-  const run = setup(options);
-  assert.equal(await run.resolve(), "");
-  assert.equal(await run.resolve(article, oddCheck), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-  assert.equal(run.charges, options.budget === 0 ? 0 : 1);
-}
+const { setup, assertMiss, assertFeedFailures, assertArticleRetry } = rssFixture({
+  feed, article, items: item(), sub: "news", articleImage: otherImage, retryAt: oddCheck,
+});
 
 test("Science News reuses one feed and matches articles across tracking and trailing slashes", async () => {
   const otherItem = item({ links: linkTag(otherArticle + "/"), media: thumbnail(otherImage) + enclosure(otherImage) });
   const run = setup({ items: item() + otherItem });
   assert.equal(await run.resolve(article + "/?tracking=fixture"), image);
-  assert.equal(await run.resolve(otherArticle, oddCheck, "worldnews"), otherImage);
+  assert.equal(await run.resolve(otherArticle, { thumbnailQualityCheckedAt: oddCheck, sub: "worldnews" }), otherImage);
   assert.equal(await run.resolve(article + "-summary"), "");
   assert.deepEqual(run.requests, [feed]);
   assert.equal(run.charges, 1);
 });
 
 test("Science News rotates to the article on a later check within budget", async () => {
-  for (const budget of [0, 1]) {
-    const run = setup({ budget });
-    assert.equal(await run.resolve(article, evenCheck), budget ? otherImage : "");
-    assert.deepEqual(run.requests, budget ? [article] : []);
-    assert.equal(run.charges, budget);
-  }
+  await assertArticleRetry(evenCheck);
 });
 
 test("Science News requires a single exact link in a unique item", async () => {
@@ -88,7 +49,7 @@ test("Science News requires a single exact link in a unique item", async () => {
     item() + malformedDuplicate,
     malformedDuplicate + item(),
   ]) {
-    await rssMiss({ items });
+    await assertMiss({ items });
   }
 });
 
@@ -103,7 +64,7 @@ test("Science News requires one thumbnail and one JPEG enclosure pointing to the
     thumbnail() + enclosure(image, "image/png"),
     thumbnail() + `<enclosure url="${image}"/>`,
   ]) {
-    await rssMiss({ items: item({ media }) });
+    await assertMiss({ items: item({ media }) });
   }
   for (const url of [
     image.replace("https:", "http:"),
@@ -118,12 +79,8 @@ test("Science News requires one thumbnail and one JPEG enclosure pointing to the
     image.replace("?w=800", ""),
     image + "&amp;extra=1",
   ]) {
-    await rssMiss({ items: item({ media: thumbnail(url) + enclosure(url) }) });
+    await assertMiss({ items: item({ media: thumbnail(url) + enclosure(url) }) });
   }
 });
 
-test("Science News caches feed failures and skips requests when its budget is exhausted", async () => {
-  for (const options of [{ items: "" }, { status: 403 }, { status: 429 }, { budget: 0 }]) {
-    await rssMiss(options);
-  }
-});
+test("Science News caches feed failures and skips requests when its budget is exhausted", () => assertFeedFailures());

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://www.is.fi/rss/kotimaa.xml";
 const id = "2000098765432";
@@ -20,61 +20,22 @@ const item = ({
   media = enclosure(),
 } = {}) => `<item><title>Example Council Opens Park</title>${link}${guid}${media}</item>`;
 
-function setup({ items = item(), budget = 1, status = 200 } = {}) {
-  const requests = [];
-  let charges = 0;
-  const options = {
-    publisherOnly: true,
-    allowRssFallback: false,
-    maxTransientRetries: 0,
-    takePublisherRequest: () => {
-      if (charges >= budget) return false;
-      charges += 1;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(request.redirect, "manual");
-      return url === feed
-        ? new Response(`<rss version="2.0"><channel>${items}</channel></rss>`,
-          { status, headers: { "content-type": "application/rss+xml" } })
-        : new Response(`<meta property="og:image" content="${otherImage}">`, { headers: { "content-type": "text/html" } });
-    },
-  };
-  return {
-    requests,
-    get charges() { return charges; },
-    resolve: (url = article, thumbnailQualityCheckedAt, sub = "news") =>
-      imageSource({ url, sub, thumbnailQualityCheckedAt }, options),
-  };
-}
-
-async function rssMiss(options) {
-  const run = setup(options);
-  assert.equal(await run.resolve(), "");
-  assert.equal(await run.resolve(article, oddCheck), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-  assert.equal(run.charges, options.budget === 0 ? 0 : 1);
-}
+const { setup, assertMiss, assertFeedFailures, assertArticleRetry } = rssFixture({
+  feed, article, items: item(), sub: "news", articleImage: otherImage, retryAt: oddCheck,
+});
 
 test("Ilta-Sanomat reuses one feed across stories and ignores article tracking", async () => {
   const otherItem = item({ link: linkTag(otherArticle), guid: guidTag(`is-${otherId}`), media: enclosure(otherImage) });
   const run = setup({ items: item() + otherItem });
   assert.equal(await run.resolve(article + "?tracking=fixture"), image);
-  assert.equal(await run.resolve(otherArticle, oddCheck, "worldnews"), otherImage);
+  assert.equal(await run.resolve(otherArticle, { thumbnailQualityCheckedAt: oddCheck, sub: "worldnews" }), otherImage);
   assert.equal(await run.resolve(article.replace(id, "2000098765434")), "");
   assert.deepEqual(run.requests, [feed]);
   assert.equal(run.charges, 1);
 });
 
 test("Ilta-Sanomat rotates to the article on a later check within budget", async () => {
-  for (const budget of [0, 1]) {
-    const run = setup({ budget });
-    assert.equal(await run.resolve(article, evenCheck), budget ? otherImage : "");
-    assert.deepEqual(run.requests, budget ? [article] : []);
-    assert.equal(run.charges, budget);
-  }
+  await assertArticleRetry(evenCheck);
 });
 
 test("Ilta-Sanomat requires one exact link and matching GUID in an unambiguous item", async () => {
@@ -99,7 +60,7 @@ test("Ilta-Sanomat requires one exact link and matching GUID in an unambiguous i
     item() + invalidItem,
     invalidItem + item(),
   ]) {
-    await rssMiss({ items });
+    await assertMiss({ items });
   }
 });
 
@@ -120,12 +81,8 @@ test("Ilta-Sanomat accepts only one enclosure with the expected JPEG type and UR
     enclosure(image.replace(".jpg", ".png")),
     enclosure(image + "?tracking=fixture"),
   ]) {
-    await rssMiss({ items: item({ media }) });
+    await assertMiss({ items: item({ media }) });
   }
 });
 
-test("Ilta-Sanomat caches feed failures and makes no request without budget", async () => {
-  for (const options of [{ items: "" }, { status: 403 }, { status: 429 }, { budget: 0 }]) {
-    await rssMiss(options);
-  }
-});
+test("Ilta-Sanomat caches feed failures and makes no request without budget", () => assertFeedFailures());
