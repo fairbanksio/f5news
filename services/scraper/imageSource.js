@@ -1355,6 +1355,7 @@ const newsdayWireSlug = (url, thumbnail) => isGenericCover(thumbnail, url) &&
 
 const publisherBudgetUrl = (url, thumbnail) => {
   if (bbcArticlePath(url)) return "https://www.bbc.com";
+  if (URL.parse(url)?.hostname === "wapo.st") return "https://www.washingtonpost.com";
   return canadianPressWorld(url) || newsdayWireSlug(url, thumbnail) ? "https://apnews.com" : whmiFoxUrl(url) || url;
 };
 

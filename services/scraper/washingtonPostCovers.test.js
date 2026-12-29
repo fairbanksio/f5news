@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { imageSource, publisherBudgetUrl } = require("./imageSource");
 
 const article = "https://www.washingtonpost.com/politics/2026/12/17/example-story/";
 const social = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=washingtonpost.com&limit=50&filter=posts_no_replies";
@@ -29,15 +29,22 @@ const card = () => ({
   },
 });
 
-function setup({ feed = [card()], status = 200 } = {}) {
+const short = "https://wapo.st/Abc1234";
+
+function setup({ feed = [card()], status = 200, budget = 1, location = article, redirectStatus = 301 } = {}) {
   const requests = [];
   let articles = 0;
   const options = {
     publisherOnly: true,
-    takePublisherRequest: () => requests.length === 0,
+    takePublisherRequest: () => requests.length < budget,
     resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
     fetchImpl: async (url, request) => {
       requests.push(url);
+      if (url === short) {
+        assert.equal(request.method, "HEAD");
+        assert.equal(request.redirect, "manual");
+        return { status: redirectStatus, headers: new Headers({ location }) };
+      }
       assert.equal(url, social);
       assert.equal(request.redirect, "manual");
       return {
@@ -58,6 +65,40 @@ test("Washington Post shares one cached official feed and matches exact dated ar
   assert.equal(await run.resolve(article.slice(0, -1)), thumb);
   assert.equal(await run.resolve(article.replace("example-story", "different-story")), "");
   assert.deepEqual(run.requests, [social]);
+  assert.equal(run.articles, 0);
+});
+
+test("Washington Post short links share the canonical feed and publisher budget", async () => {
+  const run = setup({ budget: 2, location: article + "?source=fixture" });
+  assert.equal(publisherBudgetUrl(short), "https://www.washingtonpost.com");
+  assert.equal(await run.resolve(short), thumb);
+  assert.equal(await run.resolve(short), thumb);
+  assert.equal(await run.resolve(article), thumb);
+  assert.deepEqual(run.requests, [short, social]);
+  assert.equal(run.articles, 0);
+});
+
+test("Washington Post short links stop at the budget or an invalid or blocked redirect", async () => {
+  for (const options of [
+    { budget: 1 }, { redirectStatus: 403 }, { redirectStatus: 429 },
+    { location: short }, { location: article + "#fragment" },
+    { location: article.replace("post.com", "post.com.example") },
+  ]) {
+    const run = setup({ budget: 2, ...options });
+    assert.equal(await run.resolve(short), "");
+    assert.deepEqual(run.requests, [short]);
+    assert.equal(run.articles, 0);
+  }
+  const invalid = setup({ budget: 2 });
+  for (const url of [short + "/extra", short + "?redirect=other", short.replace("https:", "http:")]) {
+    assert.equal(await invalid.resolve(url), "");
+  }
+  assert.deepEqual(invalid.requests, []);
+  assert.equal(invalid.articles, 0);
+
+  const run = setup({ budget: 2, location: article.replace("example-story", "other-story") });
+  assert.equal(await run.resolve(short), "");
+  assert.deepEqual(run.requests, [short, social]);
   assert.equal(run.articles, 0);
 });
 
