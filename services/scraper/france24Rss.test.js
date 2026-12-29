@@ -10,7 +10,7 @@ const thumbnail = (url = photo) => `<media:thumbnail url="${url}"/>`;
 const enclosure = (url = photo, type = "image/jpeg") => `<enclosure url="${url}" type="${type}" length="0"/>`;
 const item = (media = thumbnail() + enclosure(), url = article) => `<item><link>${url}</link>${media}</item>`;
 
-function setup({ content = item(), status = 200, budget = 1 } = {}) {
+function setup({ content = item(), status = 200, budget = 1, expectedFeed = feed } = {}) {
   const requests = [];
   let charges = 0;
   const options = {
@@ -24,7 +24,8 @@ function setup({ content = item(), status = 200, budget = 1 } = {}) {
     fetchArticleImageImpl: async url => { requests.push(url); return ""; },
     fetchImpl: async (url, request) => {
       requests.push(url);
-      assert.equal(url, feed);
+      assert.equal(url, expectedFeed);
+      assert.match(request.headers["User-Agent"], /^F5News\//);
       assert.equal(request.redirect, "manual");
       return { ok: status === 200, status, headers: new Headers({ "content-type": "application/rss+xml" }),
         body: Readable.from([`<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>${content}</channel></rss>`]) };
@@ -43,6 +44,24 @@ test("France 24 caches exact Americas story matches within one publisher lookup"
   assert.equal(await run.resolve(article.replace("example-story", "another-story")), "");
   assert.deepEqual(run.requests, [feed]);
   assert.equal(run.charges, 1);
+});
+
+test("France 24 Europe caches its own section and rejects ambiguous or mismatched photos", async () => {
+  const europe = article.replace("/americas/", "/europe/");
+  const expectedFeed = "https://www.france24.com/en/europe/rss";
+  const match = item(undefined, europe);
+  for (const [content, expected] of [
+    [match, photo],
+    [item(), ""],
+    [match + match, ""],
+    [item(thumbnail() + enclosure(photo.replace("example.jpg", "other.jpg")), europe), ""],
+  ]) {
+    const run = setup({ content, expectedFeed });
+    assert.equal(await run.resolve(europe), expected);
+    assert.equal(await run.resolve(europe + "?share=1"), expected);
+    assert.deepEqual(run.requests, [expectedFeed]);
+    assert.equal(run.charges, 1);
+  }
 });
 
 test("France 24 rejects duplicate stories and ambiguous or inexact feed links", async () => {
