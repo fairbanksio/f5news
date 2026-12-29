@@ -280,7 +280,14 @@ const findCover = async (articleUrl, title, load, canCheckRedirects = () => true
     return images.size === 1 ? [...images][0] : "";
   }
 
-  const path = washingtonPostPath(articleUrl);
+  let path = washingtonPostPath(articleUrl);
+  if (URL.parse(articleUrl)?.hostname === "wapo.st") {
+    if (!/^https:\/\/wapo\.st\/[a-zA-Z0-9]+$/.test(articleUrl)) return "";
+    // Use the redirect only for article identity. Never fetch the destination.
+    const destination = await load({ url: articleUrl, redirectOnly: true });
+    path = washingtonPostPath(destination);
+    if (!path || URL.parse(destination).hash) return "";
+  }
   if (path) {
     const cards = await load(washingtonPost);
     const images = new Set(cards?.filter(({ original, card }) =>
