@@ -558,6 +558,8 @@ const backfillMissingPostImages = async (
             ...(widthFailure ? { imageResolutionFailures: [widthFailure] } : {}),
             ...(getPostDomain(post) === "cbc.ca" ? {
               imageSource: thumbnail === cbcImage?.url ? cbcImage.source : "unverified",
+            } : {}),
+            ...(["cbc.ca", "mnews.sbs.co.kr"].includes(getPostDomain(post)) ? {
               noResponse, widthOutcome: imageWidth === null ? widthOutcome : "measured",
             } : {}),
             priorWidth, imageWidth,

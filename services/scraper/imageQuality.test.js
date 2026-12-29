@@ -1406,6 +1406,7 @@ test("scheduled World News replaces the wide SBS logo only with a measured story
   for (const { candidate, width } of [
     { candidate: photo, width: 1280 },
     { candidate: photo, width: 320 },
+    { candidate: photo, width: null },
     { candidate: unrelatedImage, width: 1280 },
   ]) {
     const stored = record({ sub: "worldnews", domain: "mnews.sbs.co.kr", url,
@@ -1414,12 +1415,14 @@ test("scheduled World News replaces the wide SBS logo only with a measured story
       thumbnail: unrelatedImage });
     const requests = [];
     const probes = [];
+    const events = [];
     const html = `<head><link rel="canonical" href="${canonical}">
       <meta property="og:url" content="${canonical}">
       <meta property="og:image" content="${candidate}"></head>`;
     const handler = createFetchPosts({
       scrapePostsImpl: async () => Object.assign([{ data: { ...stored } }], { risingNavigations: 1 }),
-      mongooseClient: { connect: async () => {} }, newPostModel: model([stored, unrelated]), now: () => now, logger,
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored, unrelated]), now: () => now,
+      logger: { ...logger, log: line => events.push(JSON.parse(line)) },
       imageSourceImpl: (post, options) => imageSource(post, {
         ...options,
         resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
@@ -1428,7 +1431,11 @@ test("scheduled World News replaces the wide SBS logo only with a measured story
           return new Response(html, { headers: { "content-type": "text/html" } });
         },
       }),
-      fetchImageWidthImpl: async image => { probes.push(image); return width; },
+      fetchImageWidthImpl: async (image, { onImageFailure }) => {
+        probes.push(image);
+        if (width === null) onImageFailure({ reason: "fetch_error", widthOutcome: "connect", noResponse: true });
+        return width;
+      },
     });
 
     await handler({ subreddit: "worldnews", scheduled: true });
@@ -1437,6 +1444,12 @@ test("scheduled World News replaces the wide SBS logo only with a measured story
     assert.deepEqual(probes, candidate === photo ? [photo] : []);
     assert.equal(stored.thumbnail, replaced ? photo : logo);
     assert.equal(stored.thumbnailMeasuredWidth, replaced ? 1280 : 1600);
+    if (width === null) {
+      const rejection = events.find(event => event.eventType === "POST_IMAGE_BACKFILL_CANDIDATE_REJECTED");
+      assert.equal(rejection.widthOutcome, "connect");
+      assert.equal(rejection.noResponse, true);
+      assert.equal(stored.thumbnailCandidate, undefined);
+    }
     assert.equal(unrelated.thumbnail, unrelatedImage);
     assert.equal(unrelated.thumbnailQualityCheckedAt, undefined);
   }
