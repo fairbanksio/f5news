@@ -180,6 +180,14 @@ const compactSlug = words => words.filter(word =>
 const wireWords = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
   .replaceAll("'", "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const WZUU_REUTERS_AUTHOR = 1794118;
+const wireClauseEndings = title => {
+  const clauses = title.split(",");
+  if (clauses.length !== 2) return "";
+  const endings = clauses.map(clause => wireWords(clause).slice(-2));
+  if (endings.some(pair => pair.length !== 2 || pair.some(word => word.length < 4))) return "";
+  return endings.map(pair => pair.join(" ")).join(",");
+};
+
 const updatedReutersCover = async (slug, date, title, words, load) => {
   const original = slug.split("-");
   const summary = title.length > 180 || /[^ -~]/.test(title);
@@ -188,19 +196,28 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
   // A wire update can move the speaker from the end of the headline to the front.
   const speaker = !summary && /^(.+), says ([a-z]+(?: [a-z]+){0,3})$/i.exec(title);
   const reordered = speaker && slug.startsWith(wireWords(speaker[2]).join("-") + "-says-");
-  if (!reordered && ((!summary && original[0] !== words[0]) ||
-      words.filter(word => word.length >= 4 && !original.includes(word)).length < 2)) return "";
+  const changedLead = !summary && !reordered && original[0] !== words[0];
+  const endings = changedLead && wireClauseEndings(title);
+  if (changedLead && (original.length < 8 || !endings)) return "";
+  if (!reordered && words.filter(word => word.length >= 4 && !original.includes(word)).length < 2) return "";
 
   // A summary may differ from the wire headline. Limit broad searches to the partner's local dates.
   let query = reordered ? "slug=" + slug : "search=" + encodeURIComponent(title);
-  if (summary) {
+  if (summary || changedLead) {
     const published = Date.parse(date);
     if (!Number.isFinite(published)) return "";
     const midnight = offset => new Date(published + offset * 86400000).toISOString().slice(0, 19);
     query = "search=" + encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
   }
-  return wirePostCover(slug, date, load, query, (headline, partnerSlug) => {
+  return wirePostCover(slug, date, load, query, (headline, partnerSlug, post) => {
     if (reordered) return headline.toLowerCase() === (speaker[2] + " says " + speaker[1]).toLowerCase();
+    if (changedLead) {
+      // The full dated permalink must match even when both wire headlines have changed.
+      const stamp = post.date_gmt.replaceAll(":", "") + "Z_";
+      const terms = wireWords(headline);
+      return wireClauseEndings(headline) === endings && shared.slice(0, 2).every(word => terms.includes(word)) &&
+        isWireImage(post.meta?._thumbnail_url) && post.meta._thumbnail_url.includes("/" + stamp);
+    }
     return summary ? wireWords(headline).join("-") === partnerSlug : headline === title;
   });
 };
@@ -217,7 +234,7 @@ const wirePostCover = async (slug, date, load, query, matchesHeadline) => {
         typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
         (post.slug !== slug && (query.startsWith("slug=") || compactSlug(post.slug.split("-")) !== slug))) return false;
-    if (!matchesHeadline(wireTitle(post.title?.rendered), post.slug)) return false;
+    if (!matchesHeadline(wireTitle(post.title?.rendered), post.slug, post)) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;
     const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
