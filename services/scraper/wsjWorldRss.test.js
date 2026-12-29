@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const feed = "https://feeds.content.dowjones.io/public/rss/RSSWorldNews";
 const article = "https://www.wsj.com/world/example-country/example-moss-survey-0123abcd";
@@ -12,45 +12,14 @@ const media = (url = image, medium = "image", type = "image/jpeg") =>
   `<media:content medium="${medium}" type="${type}" url="${url}"/>`;
 const item = (links = link(article), images = media()) => `<item>${links}${images}</item>`;
 
-function setup({ items = item(), budget = 2, status = 200 } = {}) {
-  const requests = [];
-  let charges = 0;
-  const xml = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>${items}</channel></rss>`;
-  const options = {
-    publisherOnly: true,
-    allowRssFallback: false,
-    maxTransientRetries: 0,
-    takePublisherRequest: () => {
-      if (charges >= budget) return false;
-      charges += 1;
-      return true;
-    },
-    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
-    fetchImpl: async (url, request) => {
-      requests.push(url);
-      assert.equal(request.redirect, "manual");
-      return new Response(xml, { status, headers: { "content-type": "application/rss+xml" } });
-    },
-  };
-  return {
-    requests,
-    get charges() { return charges; },
-    resolve: (url = article, sub = "politics") => imageSource({ url, sub }, options),
-  };
-}
-
-async function assertMiss(options) {
-  const run = setup(options);
-  assert.equal(await run.resolve(), "");
-  assert.equal(await run.resolve(), "");
-  assert.deepEqual(run.requests, options.budget === 0 ? [] : [feed]);
-  assert.equal(run.charges, run.requests.length);
-}
+const { setup, assertMiss, assertFeedFailures } = rssFixture({
+  feed, article, items: item(), budget: 2,
+});
 
 test("WSJ World RSS matches exact article paths and caches the feed across cards", async () => {
   const run = setup({ items: item() + item(link(otherArticle + "/?source=rss"), media(otherImage)) });
   assert.equal(await run.resolve(article + "/?source=fixture"), image);
-  assert.equal(await run.resolve(otherArticle, "worldnews"), otherImage);
+  assert.equal(await run.resolve(otherArticle, { sub: "worldnews" }), otherImage);
   assert.equal(await run.resolve(article.replace("moss", "fern")), "");
   assert.deepEqual(run.requests, [feed]);
   assert.equal(run.charges, 1);
@@ -87,8 +56,4 @@ test("WSJ World RSS accepts only a single approved JPEG image", async () => {
   }
 });
 
-test("WSJ World RSS caches failures and respects the publisher budget", async () => {
-  for (const options of [{ items: "" }, { status: 403 }, { status: 429 }, { budget: 0 }]) {
-    await assertMiss(options);
-  }
-});
+test("WSJ World RSS caches failures and respects the publisher budget", () => assertFeedFailures());
