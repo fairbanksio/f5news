@@ -189,6 +189,23 @@ test("Reuters checks the official feed before a cached WZUU JSON retry", async (
   assert.equal(run.articles, 0);
 });
 
+test("Reuters uses the complete partner slug when the URL omits only the word on", async () => {
+  const headline = "Example council does not support vote on library funding";
+  const full = "example-council-does-not-support-vote-on-library-funding";
+  const url = retryArticle.replace(retrySlug, full.replace("-on-", "-"));
+  const lookup = retryUrl.replace(retrySlug, full);
+  const post = retryPost({ slug: full, link: retryPartner.replace(retrySlug, full), title: { rendered: headline } });
+  const run = searchRun([post], { expectedPartner: lookup });
+  assert.equal(await run.resolve(url, headline, { sub: "worldnews" }), retryImage);
+  assert.equal(await run.resolve(url, headline, retryFields), retryImage);
+  assert.deepEqual(run.requests.map(request => request.url), [social, lookup]);
+  assert.equal(run.articles, 0);
+
+  const mismatch = searchRun([post], { expectedPartner: lookup });
+  assert.equal(await mismatch.resolve(url.replace("-not-", "-"), headline), "");
+  assert.deepEqual(mismatch.requests, [expected[0]]);
+});
+
 test("Reuters retries an exact compact slug with the full partner slug and decoded headline", async () => {
   const headline = 'Example council votes to extend "emergency funding" through December';
   const fullSlug = "example-council-votes-to-extend-emergency-funding-through-december";
