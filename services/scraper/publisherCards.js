@@ -199,6 +199,13 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
     const midnight = offset => new Date(published + offset * 86400000).toISOString().slice(0, 19);
     query = "search=" + encodeURIComponent(shared.slice(0, 2).join(" ")) + "&after=" + midnight(-1) + "&before=" + midnight(1);
   }
+  return wirePostCover(slug, date, load, query, (headline, partnerSlug) => {
+    if (reordered) return headline.toLowerCase() === (speaker[2] + " says " + speaker[1]).toLowerCase();
+    return summary ? wireWords(headline).join("-") === partnerSlug : headline === title;
+  });
+};
+
+const wirePostCover = async (slug, date, load, query, matchesHeadline) => {
   const posts = await load({
     url: "https://wzuu.com/wp-json/wp/v2/posts?" + query + "&per_page=2",
     json: true, parse: JSON.parse,
@@ -209,11 +216,8 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
         !/^(?:<p>By [^<]{1,150}<\/p>\s*)?<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) ||
         typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug) ||
-        (post.slug !== slug && compactSlug(post.slug.split("-")) !== slug)) return false;
-    const headline = wireTitle(post.title?.rendered);
-    if (reordered) {
-      if (post.slug !== slug || headline.toLowerCase() !== (speaker[2] + " says " + speaker[1]).toLowerCase()) return false;
-    } else if (summary ? wireWords(headline).join("-") !== post.slug : headline !== title) return false;
+        (post.slug !== slug && (query.startsWith("slug=") || compactSlug(post.slug.split("-")) !== slug))) return false;
+    if (!matchesHeadline(wireTitle(post.title?.rendered), post.slug)) return false;
     const published = Date.parse(post.date_gmt + "Z");
     if (!Number.isFinite(published)) return false;
     const local = new Date(published).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -224,7 +228,7 @@ const updatedReutersCover = async (slug, date, title, words, load) => {
   return isWireImage(image) ? image : "";
 };
 
-const syndicatedReutersCover = async (path, title, load) => {
+const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   const [, slug, date] = path.split("/").pop().match(/^([a-z0-9-]+)-(\d{4}-\d{2}-\d{2})$/) || [];
   const text = wireTitle(title);
   if (!slug || slug.length < 40 || text.length > 300 || !/^[ -~\p{L}\p{M}\p{P}\p{Zs}]+$/u.test(text)) return "";
@@ -233,6 +237,11 @@ const syndicatedReutersCover = async (path, title, load) => {
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
   const compact = compactSlug(words);
+  // Alternate partner formats only after checking the official feed for a newer photo.
+  if (retryMissing && (full === slug || compact === slug) && /^[ -~]+$/.test(text)) {
+    // WordPress renders typographic double quotes as numeric entities.
+    return wirePostCover(full, date, load, "slug=" + full, headline => headline.replace(/&#822[01];/g, '"') === text);
+  }
   const matchesSlug = [full, compact].some(value => value === slug ||
     (slug.length >= 70 && value.slice(0, value.lastIndexOf("-")) === slug));
   if (!matchesSlug && compactSlug(words.filter(word => word !== "from")) !== slug) {
@@ -260,7 +269,7 @@ const syndicatedReutersCover = async (path, title, load) => {
   return story?.title === text ? story.image : "";
 };
 
-const findCover = async (articleUrl, title, load, canCheckRedirects = () => true) => {
+const findCover = async (articleUrl, title, load, canCheckRedirects = () => true, retryMissing = false) => {
   if (/^https?:\/\/(?:www\.)?timesofisrael\.com\//i.test(articleUrl)) {
     // Unsupported pages and misses must not fall through to the blocked article host.
     const israelPath = timesOfIsraelPath(articleUrl);
@@ -299,12 +308,12 @@ const findCover = async (articleUrl, title, load, canCheckRedirects = () => true
 
   for (const source of shortLinkFeeds) {
     const article = source.articlePath(articleUrl);
-    if (article) return shortLinkCover(article, title, load, source, canCheckRedirects);
+    if (article) return shortLinkCover(article, title, load, source, canCheckRedirects, retryMissing);
   }
   return null;
 };
 
-const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects) => {
+const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects, retryMissing) => {
   const cards = await load(feed);
   const matches = cards?.filter(({ original, card }) =>
     typeof card.uri === "string" && shortLink.test(card.uri) &&
@@ -318,7 +327,7 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
       match = cards.find(({ original, card }) => shortLink.test(card.uri) && original.uri === card.uri &&
         original.title === card.title && wireWords(wireTitle(card.title)).join("-") === slug);
     }
-    if (!match || !canCheckRedirects(match.card.uri)) return syndicatedReutersCover(article, title, load);
+    if (!match || !canCheckRedirects(match.card.uri)) return syndicatedReutersCover(article, title, load, retryMissing);
   }
   if (!match) return "";
   const { uri, thumb } = match.card;

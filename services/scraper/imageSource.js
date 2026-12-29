@@ -76,6 +76,8 @@ const NBC_NY_TILE = /^https:\/\/media\.nbcnewyork\.com\/\d{4}\/\d{2}\/Tile-NBC-N
 
 const WHMI_FOX_ARTICLE = /^https:\/\/(?:www\.)?whmi\.com\/news\/fox\/([a-z0-9]+(?:-[a-z0-9]+)+)\/?(?:[?#].*)?$/;
 const GENERIC_COVERS = [
+  { article: /^https:\/\/mnews\.sbs\.co\.kr\/english\/article\.do\?newsId=N\d{10}(?:#.*)?$/,
+    image: /^https:\/\/img\.sbs\.co\.kr\/news\/logo\/sbsnews_cover\.png(?:[?#].*)?$/ },
   { article: /^https:\/\/(?:(?:www|edition)\.)?cnn\.com\//i,
     image: /^https:\/\/media\.cnn\.com\/api\/v1\/images\/stellar\/prod\/150325082132-social-gfx-breaking-news\.jpg(?:[?#].*)?$/i },
   { article: /^https:\/\/(?:www\.)?nbcnewyork\.com\/(?:[a-z0-9-]+\/)+\d+\/?(?:[?#].*)?$/i, image: NBC_NY_TILE },
@@ -418,6 +420,39 @@ const cbcLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
     (url.startsWith(src) && /^Resize%3D\d+$/i.test(url.slice(src.length)))) ? src : "";
 };
 
+// The Gleaner's social image is square. Use a wider lead only for the same article and photo.
+const gleanerLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
+  const article = URL.parse(articleUrl);
+  if (article?.origin !== "https://jamaica-gleaner.com" || article.username || article.password ||
+      !/^\/article\/world-news\/\d{8}\/[a-z0-9-]+$/.test(article.pathname) || ogImages.length !== 1) return "";
+  const page = URL.parse(pageUrl);
+  const canonical = [...metadata.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
+    .filter(link => link.rel === "canonical");
+  if (canonical.length !== 1 || page?.origin !== article.origin || page.pathname !== article.pathname ||
+      page.username || page.password ||
+      canonical[0].href?.replace(/^http:/, "https:") !== article.origin + article.pathname) return "";
+  const asset = ogImages[0].url.match(/^https?:\/\/jamaica-gleaner\.com\/sites\/default\/files\/styles\/1_1_large\/public\/media\/article_images\/(\d{4}\/\d{2}\/\d{2}\/\d+\/\d+\.jpg)(?:\?|$)/)?.[1];
+  if (!asset) return "";
+  const visible = metadata.replace(/<template\b[^>]*>[\s\S]*?(?:<\/template>|$)/gi, "");
+  const leads = [...visible.matchAll(/(<div\b[^>]*>)\s*<picture\b[^>]*>([\s\S]*?)<\/picture>/gi)]
+    .filter(([, tag]) => parseAttributes(tag).class?.split(/\s+/).includes("article--featured-image"));
+  if (leads.length !== 1) return "";
+  let best = "";
+  let widest = Math.max(800, declaredImageWidth(ogImages[0].width) || 0);
+  for (const [tag] of leads[0][2].matchAll(/<source\b[^>]*>/gi)) {
+    const { srcset, type, width, height } = parseAttributes(tag);
+    if (type !== "image/jpeg" || !(Number(width) > widest && Number(height) > 0 && Number(width) > Number(height))) continue;
+    for (const entry of (srcset || "").split(",")) {
+      const match = entry.trim().match(/^(\/sites\/default\/files\/styles\/hero_[sml]_x2_scaled\/public\/media\/article_images\/([\d/]+\.jpg)\?itok=[\w-]{8})\s+(\d+)w$/);
+      if (match && match[2] === asset && match[3] === width) {
+        best = article.origin + match[1];
+        widest = Number(width);
+      }
+    }
+  }
+  return best;
+};
+
 const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, articleUrl } = {}) => {
   if (typeof html !== "string") return "";
   const boundedHtml = Buffer.from(html).subarray(0, DEFAULT_MAX_BYTES).toString("utf8");
@@ -443,6 +478,10 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
     if ((attributes.rel || "").toLowerCase().split(/\s+/).includes("image_src") && attributes.href) {
       links.push({ url: attributes.href });
     }
+  }
+  if (publisherOnly && articleUrl?.startsWith("https://jamaica-gleaner.com/")) {
+    const lead = gleanerLeadImage(metadata, articleUrl, pageUrl, ogImages);
+    if (lead) return lead;
   }
   if (publisherOnly && onCbcImage) {
     const lead = cbcLeadImage(metadata, articleUrl, pageUrl, ogImages);
@@ -1096,7 +1135,7 @@ const PUBLISHER_FEED_MAX_BYTES = 256 * 1024;
 const PEOPLE_FEED = "https://feeds-api.dotdashmeredith.com/v1/rss/google/6bb3396f-8157-4dc5-8fcf-c1bd9d415be8";
 const PBS_RSS_BASE = "https://www.pbs.org/newshour/feeds/rss/";
 const HILL_PARTNER_FEED = "https://thehill.com/feed/?feed=partnerfeed-news-feed&format=rss";
-const FRANCE24_AMERICAS_FEED = "https://www.france24.com/en/americas/rss";
+const FRANCE24_IMAGE_HOST = "s.france24.com";
 const CNN_PARTNER_FEED = "https://feeds.cnn.com/feed/faurecia/all.rss";
 const AXIOS_TOP_FEED = "https://api.axios.com/feed/top/";
 const AP_US_NEWS_FEED = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
@@ -1265,10 +1304,10 @@ const pbsArticlePath = (value, section) => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const france24AmericasPath = value => {
+const france24Path = (value, section) => {
   const url = URL.parse(value);
   if (url?.hostname !== "www.france24.com" || !isPublisherUrl(value, { httpsOnly: true }) ||
-      !/^\/en\/americas\/\d{8}-[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+      !new RegExp(`^/en/${section}/[0-9]{8}-[a-z0-9-]+/?$`).test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -1408,7 +1447,25 @@ const scienceNewsPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const wsjWorldPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.wsj.com" || url.username || url.password ||
+      !/^\/world\/(?:[a-z0-9-]+\/)*[a-z0-9-]+-[a-f0-9]{8}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
+const washingtonTimesPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.washingtontimes.com" || url.username || url.password ||
+      !/^\/news\/\d{4}\/(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\/\d{1,2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.washingtontimes.com/rss/headlines/news/politics/", articlePath: washingtonTimesPath,
+    subreddit: "politics", feedOnly: true, imageHost: "twt-thumbs.washtimes.com", enclosurePath: "/media/image/" },
+  { url: "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", articlePath: wsjWorldPath,
+    imageHost: "images.wsj.net", feedOnly: true },
   { url: "https://www.sciencenews.org/feed", articlePath: scienceNewsPath, feedOnly: true,
     imageHost: "media.sciencenews.org", enclosurePath: "/wp-content/uploads/sites/2/" },
   { url: "https://www.is.fi/rss/kotimaa.xml", articlePath: iltaSanomatId, feedOnly: true,
@@ -1428,8 +1485,10 @@ const SCHEDULED_PUBLISHER_FEEDS = [
     feedOnly: section === "world",
   })),
   { url: HILL_PARTNER_FEED, articlePath: hillArticlePath, imageHost: "thehill.com", enclosurePath: "/wp-content/uploads/" },
-  { url: FRANCE24_AMERICAS_FEED, articlePath: france24AmericasPath, feedOnly: true,
-    imageHost: "s.france24.com", enclosurePath: "/media/display/" },
+  ...["americas", "europe"].map(section => ({
+    url: "https://www.france24.com/en/" + section + "/rss", articlePath: value => france24Path(value, section),
+    feedOnly: true, useF5Agent: true, imageHost: FRANCE24_IMAGE_HOST, enclosurePath: "/media/display/",
+  })),
   { url: CNN_PARTNER_FEED, articlePath: cnnArticlePath, imageHost: "media.cnn.com" },
   { url: AXIOS_TOP_FEED, articlePath: axiosArticlePath, imageHost: "images.axios.com" },
   { url: AP_US_NEWS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
@@ -1531,12 +1590,19 @@ const publisherFeedImages = (xml, feed) => {
   const { articlePath, imageHost, enclosurePath, featuredImagePath, imageInDescription, atom } = feed;
   const images = new Map();
   // Keep offsets for feeds that wrap their featured image in CDATA.
-  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,
-    (block) => featuredImagePath ? " ".repeat(block.length) : "");
+  const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, block => {
+    // The Washington Times wraps both the link and GUID in CDATA.
+    if (articlePath === washingtonTimesPath && block.startsWith("<![CDATA[")) {
+      const value = block.slice(9, -3).trim();
+      return !/[<>]/.test(value) && washingtonTimesPath(value) ? value : "";
+    }
+    return featuredImagePath ? " ".repeat(block.length) : "";
+  });
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ((articlePath === iltaSanomatId || articlePath === scienceNewsPath) && item.match(/<link\b/gi)?.length !== 1) {
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) &&
+        item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
         const id = articlePath(decodeHtml(value.trim()));
@@ -1550,14 +1616,26 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if ([iltaSanomatId, skyNewsPath, scienceNewsPath].includes(articlePath) || feed.url === AP_SPORTS_FEED ||
-        feed.url === FRANCE24_AMERICAS_FEED || feed.url === PBS_RSS_BASE + "world") {
+    if ([iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) ||
+        feed.url === AP_SPORTS_FEED ||
+        imageHost === FRANCE24_IMAGE_HOST || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
+      if (articlePath === washingtonTimesPath) {
+        const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
+        const enclosures = item.match(/<enclosure\b[^>]*>/gi);
+        const media = item.match(/<media:content\b[^>]*>/gi);
+        if (item.match(/<guid\b/gi)?.length !== 1 || washingtonTimesPath(decodeHtml(guid?.trim() || "")) !== article ||
+            enclosures?.length !== 1 || media?.length !== 1 || parseAttributes(enclosures[0]).type !== "image/jpeg") continue;
+        const { url, medium, width, height } = parseAttributes(media[0]);
+        const size = image.match(/^https:\/\/twt-thumbs\.washtimes\.com\/media\/image\/\d{4}\/\d{2}\/\d{2}\/[\w.-]+_s(\d+)x(\d+)\.jpg\?[a-f0-9]{40}$/);
+        if (!size || url !== image || medium !== "image" || width !== size[1] || height !== size[2] ||
+            Number(width) <= 320 || !Number(height)) continue;
+      }
       if (articlePath === scienceNewsPath) {
         const enclosures = item.match(/<enclosure\b[^>]*>/gi);
         const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
@@ -1590,7 +1668,7 @@ const publisherFeedImages = (xml, feed) => {
             content.url !== image || content.type !== "image/jpeg" ||
             parseAttributes(enclosures[0]).type !== "image/jpeg") continue;
       }
-      if (feed.url === FRANCE24_AMERICAS_FEED) {
+      if (imageHost === FRANCE24_IMAGE_HOST) {
         const thumbnails = item.match(/<media:thumbnail\b[^>]*>/gi);
         if (!image || item.match(/<enclosure\b/gi)?.length !== 1 || thumbnails?.length !== 1 ||
             parseAttributes(thumbnails[0]).url !== image ||
@@ -1674,16 +1752,17 @@ const publisherFeedImages = (xml, feed) => {
       images.set(article, images.has(article) ? "" : image);
       continue;
     }
-    if (articlePath === peopleArticlePath) {
-      // People lists one story photo without dimensions. The scheduled width check measures it.
+    if (articlePath === peopleArticlePath || articlePath === wsjWorldPath) {
+      // Both feeds list one story photo without dimensions. The scheduled width check measures it.
       const tags = item.match(/<media:content\b[^>]*>/gi);
       if (tags?.length !== 1) continue;
       const { url, medium, type } = parseAttributes(tags[0]);
       const image = URL.parse(url);
-      if (medium === "image" && type === "image/jpeg" && image?.hostname === imageHost &&
-          /^\/thmb\/.+\.jpe?g$/i.test(image.pathname) && isPublisherUrl(url, { httpsOnly: true })) {
-        images.set(article, image.href);
-      }
+      if (medium !== "image" || type !== "image/jpeg" || image?.hostname !== imageHost ||
+          !isPublisherUrl(url, { httpsOnly: true })) continue;
+      const photo = articlePath === wsjWorldPath ? /^https:\/\/images\.wsj\.net\/im-\d+$/.test(url) :
+        /^\/thmb\/.+\.jpe?g$/i.test(image.pathname);
+      if (photo) images.set(article, image.href);
       continue;
     }
     if (articlePath === interceptArticlePath) {
@@ -1750,6 +1829,7 @@ const peopleFeedPage = xml => {
   return { images, hasNext: images.size > 0 && next?.href === PEOPLE_FEED + "?page=2" };
 };
 
+const SBS_IMAGE = /^https:\/\/img\.sbs\.co\.kr\/newimg\/news\/\d{8}\/\d+_1280\.jpg$/;
 const STRAITS_IMAGE = /^https:\/\/cassette\.sphdigital\.com\.sg\/image\/straitstimes\/[a-f0-9]{64}\?t=og$/;
 const FOX_IMAGE = /^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
 const TRUTHOUT_IMAGE = /^https:\/\/truthout\.org\/app\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
@@ -1806,7 +1886,7 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
         Accept: feed.json ? "application/json" : feed.html ? "text/html" :
           url === KANSAS_REFLECTOR_FEED ? "text/html,application/rss+xml,application/xml" : "application/rss+xml, application/xml, text/xml",
         ...(feed.useF5Agent || feed.articlePath === whoWhatWhyPath || feed.articlePath === mississippiTodayPath || url === PBS_RSS_BASE + "world" ||
-          [HILL_PARTNER_FEED, FRANCE24_AMERICAS_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url)
+          [HILL_PARTNER_FEED, CNN_PARTNER_FEED, KANSAS_REFLECTOR_FEED, ATLANTIC_FEED].includes(url)
           ? { "User-Agent": F5_USER_AGENT } : {}),
       },
       agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
@@ -1902,6 +1982,15 @@ const imageSource = async (data, options = {}) => {
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
+    if (parsedArticle?.hostname === "mnews.sbs.co.kr" && parsedArticle.pathname === "/english/article.do") {
+      // The mobile redirect drops the ID. The desktop page uses news_id in both identity tags.
+      const id = parsedArticle.search.match(/^\?newsId=(N\d{10})$/)?.[1];
+      if (!id || !isPublisherUrl(articleUrl, { httpsOnly: true })) return "";
+      const url = "https://news.sbs.co.kr/english/article.do?newsId=" + id;
+      const canonical = "https://news.sbs.co.kr/english/article.do?news_id=" + id;
+      const story = await load({ url, html: true, parse: html => syndicatedStory(html, canonical, SBS_IMAGE) });
+      return story?.image || "";
+    }
     if (parsedArticle?.origin === "https://www.straitstimes.com" && !parsedArticle.username && !parsedArticle.password &&
         /^\/(?:singapore|asia|world)\/(?:[a-z0-9-]+\/)*[a-z0-9]+(?:-[a-z0-9]+)+$/.test(parsedArticle.pathname) &&
         [...parsedArticle.searchParams.keys()].every(key => key.startsWith("utm_"))) {
@@ -1947,14 +2036,15 @@ const imageSource = async (data, options = {}) => {
       const cache = publisherFeedCaches.get(normalizeFetch(options.fetchImpl || fetch));
       return cache?.get(url)?.expiresAt > Date.now();
     };
-    const card = await publisherCards.findCover(articleUrl, data.title, load, canCheckRedirects);
+    const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
+    const retryMissing = lastHour !== null && lastHour % 2 === 0 && !hasUsableThumbnail(data.thumbnail);
+    const card = await publisherCards.findCover(articleUrl, data.title, load, canCheckRedirects, retryMissing);
     if (card !== null) return card;
     for (const feed of SCHEDULED_PUBLISHER_FEEDS) {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
       if (!article) continue;
       // Switch sources on a later completed check without adding a request on a miss.
-      const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
       if ([skyNewsPath, iltaSanomatId, scienceNewsPath].includes(feed.articlePath) &&
           lastHour !== null && lastHour % 2 === 0) break;
       if (feed.articlePath === politicoPath) {

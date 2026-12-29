@@ -1395,6 +1395,53 @@ test("scheduled World News replaces the CNN breaking news graphic only with a me
   }
 });
 
+test("scheduled World News replaces the wide SBS logo only with a measured story photo", async () => {
+  const url = "https://mnews.sbs.co.kr/english/article.do?newsId=N1000001234";
+  const desktop = url.replace("mnews.", "news.");
+  const canonical = desktop.replace("newsId=", "news_id=");
+  const logo = "https://img.sbs.co.kr/news/logo/sbsnews_cover.png";
+  const photo = "https://img.sbs.co.kr/newimg/news/20261106/123456789_1280.jpg";
+  const unrelatedImage = "https://img.sbs.co.kr/news/logo/unrelated.png";
+
+  for (const { candidate, width } of [
+    { candidate: photo, width: 1280 },
+    { candidate: photo, width: 320 },
+    { candidate: unrelatedImage, width: 1280 },
+  ]) {
+    const stored = record({ sub: "worldnews", domain: "mnews.sbs.co.kr", url,
+      thumbnail: logo, thumbnailMeasuredWidth: 1600 });
+    const unrelated = record({ ...stored, _id: "unrelated-sbs", url: url.replace("1234", "5678"),
+      thumbnail: unrelatedImage });
+    const requests = [];
+    const probes = [];
+    const html = `<head><link rel="canonical" href="${canonical}">
+      <meta property="og:url" content="${canonical}">
+      <meta property="og:image" content="${candidate}"></head>`;
+    const handler = createFetchPosts({
+      scrapePostsImpl: async () => Object.assign([{ data: { ...stored } }], { risingNavigations: 1 }),
+      mongooseClient: { connect: async () => {} }, newPostModel: model([stored, unrelated]), now: () => now, logger,
+      imageSourceImpl: (post, options) => imageSource(post, {
+        ...options,
+        resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: async (target, { redirect }) => {
+          requests.push({ target, redirect });
+          return new Response(html, { headers: { "content-type": "text/html" } });
+        },
+      }),
+      fetchImageWidthImpl: async image => { probes.push(image); return width; },
+    });
+
+    await handler({ subreddit: "worldnews", scheduled: true });
+    const replaced = candidate === photo && width > 320;
+    assert.deepEqual(requests, [{ target: desktop, redirect: "manual" }]);
+    assert.deepEqual(probes, candidate === photo ? [photo] : []);
+    assert.equal(stored.thumbnail, replaced ? photo : logo);
+    assert.equal(stored.thumbnailMeasuredWidth, replaced ? 1280 : 1600);
+    assert.equal(unrelated.thumbnail, unrelatedImage);
+    assert.equal(unrelated.thumbnailQualityCheckedAt, undefined);
+  }
+});
+
 const whmiSlug = "example-officials-review-council-funding";
 const whmiUrl = `https://www.whmi.com/news/fox/${whmiSlug}`;
 const whmiFoxUrl = `https://www.foxnews.com/us/${whmiSlug}`;
