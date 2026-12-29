@@ -1611,7 +1611,7 @@ const publisherFeedImages = (xml, feed) => {
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath].includes(articlePath) &&
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath, euromaidanPath].includes(articlePath) &&
         item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
@@ -1689,7 +1689,7 @@ const publisherFeedImages = (xml, feed) => {
       continue;
     }
     if (featuredImagePath) {
-      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath].includes(articlePath)) {
+      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath, euromaidanPath].includes(articlePath)) {
         const duplicate = images.has(article);
         images.set(article, "");
         if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
@@ -1701,7 +1701,7 @@ const publisherFeedImages = (xml, feed) => {
       const [start, end] = content.indices[1];
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), feed);
-      if (image) images.set(article, articlePath === euromaidanPath && images.has(article) ? "" : image);
+      if (image) images.set(article, image);
       continue;
     }
     if (articlePath === politicoPath) {
@@ -2098,8 +2098,16 @@ const imageSource = async (data, options = {}) => {
         const fallback = await load({ ...feed, url });
         return fallback?.get(article) || "";
       }
+      if (feed.articlePath === euromaidanPath) {
+        if (!images || images.has(article) || ![...images.values()].some(Boolean)) return "";
+        // Only older stories can have rolled off the first page, including earlier posts on its last day.
+        const day = article.slice(0, 11);
+        if ([...images.keys()].some(path => path.slice(0, 11) < day)) return "";
+        const second = await load({ ...feed, url: feed.url + "?paged=2" });
+        return second?.get(article) || "";
+      }
       if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
-          feed.articlePath === euromaidanPath || feed.url === AP_TOP_STORIES_FEED) return "";
+          feed.url === AP_TOP_STORIES_FEED) return "";
       break;
     }
   }
