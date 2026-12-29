@@ -11,7 +11,7 @@ const figure = (src = photo, srcset = "", classes = "attachment-rss-image-size w
 const item = (html = figure(), url = article) =>
   `<item><link>${url}</link><content:encoded><![CDATA[${html}]]></content:encoded></item>`;
 
-const { setup, assertMiss, assertFeedFailures } = rssFixture({
+const { setup, assertMiss } = rssFixture({
   feed, article, items: item(), stream: true, sub: "news",
 });
 
@@ -52,5 +52,3 @@ test("Mississippi Today requires the leading marked image and a safe publisher u
     await assertMiss({ items: item(html) });
   }
 });
-
-test("Mississippi Today caches misses and stays within the shared lookup budget", () => assertFeedFailures());

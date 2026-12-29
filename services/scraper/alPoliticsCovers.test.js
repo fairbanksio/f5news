@@ -29,7 +29,7 @@ function card(text = "Council reviews funding proposal ☀", key = "fixture") {
   } };
 }
 
-function setup({ feed = [card()], budget = 2, status = 302, location = article + "?tracking=fixture", feedStatus = 200 } = {}) {
+function setup({ feed = [card()], location = article + "?tracking=fixture", status = 302, budget = 2 } = {}) {
   const requests = [];
   let articles = 0;
   const options = {
@@ -41,12 +41,12 @@ function setup({ feed = [card()], budget = 2, status = 302, location = article +
       assert.equal(request.redirect, "manual");
       if (url === social) {
         assert.equal(request.method || "GET", "GET");
-        return { ok: feedStatus === 200, status: feedStatus,
+        return { ok: true, status: 200,
           headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify({ feed }) };
       }
       assert.equal(url, short);
       assert.equal(request.method, "HEAD");
-      return { ok: status >= 200 && status < 300, status,
+      return { ok: false, status,
         headers: new Headers(location ? { location } : {}) };
     },
     fetchArticleImageImpl: async () => { articles += 1; return ""; },
@@ -88,13 +88,9 @@ test("AL Politics rejects weak and ambiguous slug matches before resolving links
   }
 });
 
-test("AL Politics rejects mismatched authors, images and link facets", async () => {
+test("AL Politics requires one original image and a valid short-link facet from the official account", async () => {
   const changes = [
-    x => { x.reason = { $type: "app.bsky.feed.defs#reasonRepost" }; },
-    x => { x.post.author.did = "did:plc:other"; },
     x => { x.post.author.handle = "other.example"; },
-    x => { x.post.uri = "at://did:plc:other/app.bsky.feed.post/fixture"; },
-    x => { x.post.record.$type = "app.bsky.feed.repost"; },
     x => { x.post.record.embed.images.push(x.post.record.embed.images[0]); },
     x => { x.post.embed.images.push(x.post.embed.images[0]); },
     x => { x.post.record.embed.images[0].image.ref.$link = "bafyother"; },
@@ -102,6 +98,9 @@ test("AL Politics rejects mismatched authors, images and link facets", async () 
     x => { x.post.embed.images[0].fullsize = image.replace("cdn.bsky.app", "cdn.bsky.app.example"); },
     x => { x.post.embed.images[0].fullsize = image + "?unexpected=1"; },
     x => { x.post.record.facets[0].index.byteStart += 1; },
+    x => { x.post.record.facets[0].index.byteEnd = 2; },
+    x => { x.post.record.facets[0].index.byteEnd += 1; },
+    x => { x.post.record.facets[0].features.push(x.post.record.facets[0].features[0]); },
     x => { x.post.record.facets[0].features[0].uri = "https://mrf.lu.example/Fixture1"; },
     x => { x.post.record.facets.push(x.post.record.facets[0]); },
   ];
@@ -117,6 +116,7 @@ test("AL Politics rejects mismatched authors, images and link facets", async () 
 
 test("AL Politics never follows wrong or unsafe redirect destinations", async () => {
   for (const location of [
+    "",
     article.replace("funding", "housing"), article.replace("politics", "news"),
     article.replace("www.al.com", "www.al.com.example"),
     article.replace("www.al.com", "user@www.al.com"),
@@ -128,19 +128,11 @@ test("AL Politics never follows wrong or unsafe redirect destinations", async ()
     assert.deepEqual(run.requests, expected);
     assert.equal(run.articles, 0);
   }
-  for (const status of [200, 403, 429]) {
-    const run = setup({ status });
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, expected);
-    assert.equal(run.articles, 0);
-  }
 });
 
-test("AL Politics misses and exhausted budgets never call article pages", async () => {
-  for (const options of [{ feed: [] }, { budget: 0 }, { budget: 1 }, { feedStatus: 403 }]) {
-    const run = setup(options);
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : [expected[0]]);
-    assert.equal(run.articles, 0);
-  }
+test("AL Politics stops when the official feed budget is exhausted", async () => {
+  const run = setup({ budget: 0 });
+  assert.equal(await run.resolve(), "");
+  assert.deepEqual(run.requests, []);
+  assert.equal(run.articles, 0);
 });

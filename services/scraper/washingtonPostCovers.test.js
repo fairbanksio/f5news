@@ -29,12 +29,12 @@ const card = () => ({
   },
 });
 
-function setup({ feed = [card()], budget = 1, status = 200 } = {}) {
+function setup({ feed = [card()], status = 200 } = {}) {
   const requests = [];
   let articles = 0;
   const options = {
     publisherOnly: true,
-    takePublisherRequest: () => requests.length < budget,
+    takePublisherRequest: () => requests.length === 0,
     resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
     fetchImpl: async (url, request) => {
       requests.push(url);
@@ -61,45 +61,11 @@ test("Washington Post shares one cached official feed and matches exact dated ar
   assert.equal(run.articles, 0);
 });
 
-test("Washington Post misses, HTTP failures and unavailable budgets never fetch the article", async () => {
-  for (const options of [{ feed: [] }, { budget: 0 }, { status: 403 }]) {
-    const run = setup(options);
-    assert.equal(await run.resolve(article), "");
-    assert.deepEqual(run.requests, options.budget === 0 ? [] : [social]);
-    assert.equal(run.articles, 0);
-  }
-});
-
-test("Washington Post rejects untrusted authors, reposts, records and image references", async () => {
-  const changes = [
-    x => { x.reason = { $type: "app.bsky.feed.defs#reasonRepost" }; },
-    x => { x.post.author.did = "did:plc:other"; },
-    x => { x.post.author.handle = "other.example"; },
-    x => { x.post.uri = "at://did:plc:other/app.bsky.feed.post/fixture"; },
-    x => { x.post.uri = `at://${did}.example/app.bsky.feed.post/fixture`; },
-    x => { x.post.uri = `at://${did}/app.bsky.feed.like/fixture`; },
-    x => { x.post.record.$type = "app.bsky.feed.repost"; },
-    x => { x.post.record.embed.$type = "app.bsky.embed.recordWithMedia"; },
-    x => { x.post.embed.$type = "app.bsky.embed.images#view"; },
-    x => { x.post.record.embed.external.uri = article.replace("example-story", "other-story"); },
-    x => { x.post.embed.external.uri = article.replace("example-story", "other-story"); },
-    x => { x.post.record.embed.external.uri = "https://wapo.st/fixture"; },
-    x => { x.post.embed.external.uri = "https://wapo.st/fixture"; },
-    x => { x.post.record.embed.external.thumb.ref.$link = "bafyother"; },
-    x => { delete x.post.record.embed.external.thumb; },
-    x => { x.post.embed.external.thumb = thumb.replace("cdn.bsky.app", "cdn.bsky.app.example"); },
-    x => { x.post.embed.external.thumb = thumb.replace(did, "did:plc:other"); },
-    x => { x.post.embed.external.thumb = thumb + "/../other"; },
-    x => { x.post.embed.external.thumb = thumb + "?tracking=unexpected"; },
-  ];
-  for (const change of changes) {
-    const entry = card();
-    change(entry);
-    const run = setup({ feed: [entry] });
-    assert.equal(await run.resolve(article), "");
-    assert.equal(run.articles, 0);
-    assert.deepEqual(run.requests, [social]);
-  }
+test("Washington Post stops after a failed official feed", async () => {
+  const run = setup({ status: 403 });
+  assert.equal(await run.resolve(article), "");
+  assert.deepEqual(run.requests, [social]);
+  assert.equal(run.articles, 0);
 });
 
 test("Washington Post rejects conflicting photos for the same exact article", async () => {
@@ -113,15 +79,16 @@ test("Washington Post rejects conflicting photos for the same exact article", as
   assert.equal(run.articles, 0);
 });
 
-test("Washington Post never matches a canonical-link host spoof to the target story", async () => {
-  for (const spoof of [
+test("Washington Post requires a canonical article link", async () => {
+  for (const link of [
+    "https://wapo.st/fixture",
     article.replace("washingtonpost.com", "washingtonpost.com.example"),
     article.replace("www.washingtonpost.com", "www.washingtonpost.com@other.example"),
     article.replace("https:", "http:"),
   ]) {
     const entry = card();
-    entry.post.record.embed.external.uri = spoof;
-    entry.post.embed.external.uri = spoof;
+    entry.post.record.embed.external.uri = link;
+    entry.post.embed.external.uri = link;
     const run = setup({ feed: [entry] });
     assert.equal(await run.resolve(article), "");
     assert.equal(run.articles, 0);

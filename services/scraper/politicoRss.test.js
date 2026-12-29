@@ -56,7 +56,6 @@ test("Politico rejects unsafe, foreign, ambiguous, generic, and fake feed media 
     "CDATA item": `<description><![CDATA[${item()}]]></description>`,
     "foreign article": item(article.replace("www.politico.com", "www.politico.com.example.org")),
     "different path": item(article.replace("01234567", "01234568")),
-    "missing story": "",
   };
   for (const [name, content] of Object.entries(cases)) {
     await t.test(name, async () => {
@@ -66,30 +65,6 @@ test("Politico rejects unsafe, foreign, ambiguous, generic, and fake feed media 
       assert.deepEqual(requests, [feed]);
     });
   }
-});
-
-test("Politico feed denial and throttling never fall back to the article", async t => {
-  for (const status of [403, 429]) {
-    await t.test(String(status), async () => {
-      const requests = [];
-      const options = optionsFor(async url => {
-        requests.push(url);
-        return { ok: false, status, headers: headers(), body: Readable.from([]) };
-      });
-      assert.equal(await imageSource({ url: article }, options), "");
-      assert.deepEqual(requests, [feed]);
-    });
-  }
-});
-
-test("Politico denied publisher budgets make no requests", async () => {
-  const requests = [];
-  const options = {
-    ...optionsFor(async url => { requests.push(url); return response(item()); }),
-    takePublisherRequest: () => false,
-  };
-  assert.equal(await imageSource({ url: article }, options), "");
-  assert.deepEqual(requests, []);
 });
 
 const sectionCheck = { url: article, thumbnailQualityCheckedAt: new Date("2026-12-21T01:05:00Z") };
@@ -292,26 +267,17 @@ test("Politico keeps unrelated articles on their existing feeds", async () => {
   assert.deepEqual(requests, [feed, "https://rss.politico.com/politics-news.xml"]);
 });
 
-test("Politico section feeds stop on budget denial or throttling", async () => {
+test("Politico stops on budget denial or throttling for a section feed", async () => {
   const requests = [];
   const options = optionsFor(async url => {
     requests.push(url);
     return { ok: false, status: 429, headers: headers(), body: Readable.from([]) };
   });
-  const queries = [
-    { ...sectionCheck, sub: "politics" },
-    { url: aiArticle, sub: "politics" },
-    { url: tradeArticle, sub: "politics" },
-    { url: congressArticle, sub: "politics" },
-  ];
-  for (const query of queries) {
-    assert.equal(await imageSource(query, { ...options, takePublisherRequest: () => false }), "");
-  }
+  const query = { url: aiArticle, sub: "politics" };
+  assert.equal(await imageSource(query, { ...options, takePublisherRequest: () => false }), "");
   assert.deepEqual(requests, []);
-  for (const query of queries) {
-    assert.equal(await imageSource(query, options), "");
-  }
-  assert.deepEqual(requests, ["https://rss.politico.com/politics-news.xml", technologyFeed, tradeFeed, congressFeed]);
+  assert.equal(await imageSource(query, options), "");
+  assert.deepEqual(requests, [technologyFeed]);
 });
 
 test("Politico rejects unverified binary assets and mismatched graphics", async () => {

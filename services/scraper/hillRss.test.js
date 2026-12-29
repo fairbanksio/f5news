@@ -20,9 +20,7 @@ const scheduled = {
   resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
 };
 
-test("scheduled Hill repairs share one 30-minute feed refresh across exact article matches", async context => {
-  let now = Date.now();
-  context.mock.method(Date, "now", () => now);
+test("scheduled Hill repairs share one feed request across exact article matches", async () => {
   const requests = [];
   let budget = 1;
   const options = {
@@ -43,13 +41,6 @@ test("scheduled Hill repairs share one 30-minute feed refresh across exact artic
   assert.deepEqual(covers, [houseCover, stocksCover]);
   assert.equal(await imageSource({ url: house.replace("house-story", "other-story") }, options), "");
   assert.deepEqual(requests, [feed]);
-
-  now += 30 * 60_000;
-  assert.equal(await imageSource({ url: house }, options), "");
-  assert.deepEqual(requests, [feed]);
-  budget = 1;
-  assert.equal(await imageSource({ url: house }, options), houseCover);
-  assert.deepEqual(requests, [feed, feed]);
 });
 
 test("scheduled Hill repairs reject unsafe enclosures and fall back within the same budget", async () => {

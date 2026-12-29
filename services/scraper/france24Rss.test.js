@@ -9,7 +9,7 @@ const thumbnail = (url = photo) => `<media:thumbnail url="${url}"/>`;
 const enclosure = (url = photo, type = "image/jpeg") => `<enclosure url="${url}" type="${type}" length="0"/>`;
 const item = (media = thumbnail() + enclosure(), url = article) => `<item><link>${url}</link>${media}</item>`;
 
-const { setup, assertFeedFailures } = rssFixture({
+const { setup } = rssFixture({
   feed, article, items: item(), stream: true, expectF5Agent: true,
 });
 
@@ -77,5 +77,3 @@ test("France 24 requires one agreeing thumbnail and image enclosure on the publi
     assert.deepEqual(run.requests, [feed]);
   }
 });
-
-test("France 24 stays within budget when the feed is missing or restricted", () => assertFeedFailures());

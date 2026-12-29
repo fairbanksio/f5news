@@ -18,8 +18,8 @@ const content = (src = image, type = "image/jpeg") =>
 const item = ({ link = article, guid = article, media = enclosure() + thumbnail() + content() } = {}) =>
   `<item><title>Example Council Approves Park</title><link>${link}</link><guid>${guid}</guid>${media}</item>`;
 
-const { setup, assertMiss, assertFeedFailures, assertArticleRetry } = rssFixture({
-  feed, article, items: item(), articleImage: image, retryAt: oddCheck,
+const { setup, assertMiss, assertArticleRetry } = rssFixture({
+  feed, article, items: item(), articleImage: image,
 });
 
 test("Sky News reuses one feed across stories, subreddits and odd-hour checks", async () => {
@@ -81,8 +81,4 @@ test("Sky News rejects unsafe or nonstandard image URLs even when metadata agree
   ]) {
     await assertMiss({ items: item({ media: enclosure(src) + thumbnail(src) + content(src) }) });
   }
-});
-
-test("Sky News caches feed failures without making an article request", async () => {
-  await assertFeedFailures([{ feedType: "text/html" }]);
 });

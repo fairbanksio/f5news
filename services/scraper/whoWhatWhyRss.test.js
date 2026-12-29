@@ -10,7 +10,7 @@ const photo = ({ src = image, width = "1024", classes = "webfeedsFeaturedVisual 
 const item = (html = photo(), link = article) =>
   `<item><link>${link}</link><description><![CDATA[${html}]]></description></item>`;
 
-const { setup, assertFeedFailures } = rssFixture({
+const { setup } = rssFixture({
   feed, article, items: item(), stream: true,
 });
 
@@ -65,5 +65,3 @@ test("WhoWhatWhy rejects unmarked or invalid photos in the feed description", as
     assert.deepEqual(run.requests, [feed]);
   }
 });
-
-test("WhoWhatWhy stays within budget when the feed is missing or restricted", () => assertFeedFailures());

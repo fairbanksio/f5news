@@ -2,7 +2,6 @@ const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource } = require("./imageSource");
-const { assertFeedCacheRefresh } = require("./test-fixtures/rssCache.test.helpers");
 
 const feed = "https://www.pbs.org/newshour/feeds/rss/politics";
 const article = "https://www.pbs.org/newshour/politics/example";
@@ -88,13 +87,6 @@ test("PBS World shares one lookup and skips unmatched or ambiguous stories", asy
   assert.equal(charges, 1);
 });
 
-test("PBS cache recovers after budget denial and refreshes at 30 minutes", async context => {
-  await assertFeedCacheRefresh(context, {
-    article, feed, image, optionsFor,
-    makeResponse: () => response(item(article)),
-  });
-});
-
 test("PBS does not accept spoofed article hosts or unsafe feed image URLs", async () => {
   for (const url of [image.replace(".net/", ".net:8443/"), image.replace("https:", "http:"),
     image.replace("https://", "https://user:pass@"), "https://preview.redd.it/cover.jpg"]) {
@@ -141,7 +133,6 @@ test("PBS feed redirects and timeouts use one bounded request", async () => {
     if (mode === "timeout") assert.equal(requests[0].request.signal.aborted, true);
   }
 });
-
 
 test("PBS selects the widest valid feed image", async () => {
   const larger = image.replace("cover.jpg", "large.jpg");

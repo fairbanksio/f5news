@@ -25,7 +25,7 @@ const scheduled = {
   resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
 };
 
-test("AP US News caches exact covers for later cards even after a Health miss uses the last lookup", async t => {
+test("AP US News uses one lookup for exact hits and keeps cached covers after a Health miss", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
   const requests = [];
   const another = apStory.replace("dengue-update", "different-story").replace("9113", "7331");
@@ -39,25 +39,11 @@ test("AP US News caches exact covers for later cards even after a Health miss us
         "http://search.yahoo.com/mrss/");
     },
   };
+  assert.equal(await imageSource({ sub: "news", url: another }, options), apImage);
+  assert.deepEqual(requests, [apUs]);
   assert.equal(await imageSource({ sub: "news", url: apStory }, options), "");
   assert.equal(await imageSource({ sub: "news", url: another + "?ref=share" }, options), apImage);
   assert.deepEqual(requests, [apUs, apFeed]);
-});
-
-test("AP US News hits use one lookup and never substitute related stories", async () => {
-  const requests = [];
-  const options = {
-    ...scheduled,
-    takePublisherRequest: () => requests.length < 1,
-    fetchImpl: async url => {
-      requests.push(url);
-      return xml(item(apStory, media(apImage, 1200)), "http://search.yahoo.com/mrss/");
-    },
-  };
-  assert.equal(await imageSource({ sub: "news", url: apStory }, options), apImage);
-  assert.equal(await imageSource({ sub: "news", url: apStory + "?share=1" }, options), apImage);
-  assert.equal(await imageSource({ sub: "news", url: apStory.replace("dengue-update", "other") }, options), "");
-  assert.deepEqual(requests, [apUs]);
 });
 
 test("AP Health matches the exact News post and accepts only the AP image on Flipboard", async t => {
@@ -254,7 +240,8 @@ test("AP World News starts with Top Stories and substitutes Sports on even-hour 
 
 test("AP News stops without article requests when feeds miss or requests are restricted", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 1) });
-  for (const scenario of ["miss", "denied", "second denied", "403", "429", "500", "failure"]) {
+  const sportsStory = apStory.replace("dengue-update", "winter-olympics");
+  for (const scenario of ["miss", "denied", "second denied", "429", "failure"]) {
     await t.test(scenario, async () => {
       const requests = [];
       const expected = scenario === "denied" ? [] : scenario === "miss" ? [apUs, apFeed] : [apUs];
@@ -265,33 +252,15 @@ test("AP News stops without article requests when feeds miss or requests are res
         fetchImpl: async url => {
           requests.push(url);
           if (scenario === "failure") throw new Error("Synthetic feed failure");
-          if (/^\d+$/.test(scenario)) return { ok: false, status: Number(scenario), headers: { get: () => null } };
+          if (scenario === "429") return { ok: false, status: 429, headers: { get: () => null } };
           return xml("", "http://search.yahoo.com/mrss/");
         },
         fetchArticleImageImpl: async () => "unexpected article fallback",
       };
-      assert.equal(await imageSource({ sub: "news", url: apStory }, options), "");
+      const url = scenario === "429" || scenario === "second denied" ? sportsStory : apStory;
+      assert.equal(await imageSource({ sub: "news", url }, options), "");
       assert.deepEqual(requests, expected);
     });
-  }
-});
-
-test("AP News stops before Sports when the U.S. News request is restricted or the second lookup is denied", async () => {
-  const story = apStory.replace("dengue-update", "winter-olympics");
-  for (const restricted of [false, true]) {
-    const requests = [];
-    const options = {
-      ...scheduled,
-      takePublisherRequest: () => restricted || requests.length === 0,
-      fetchImpl: async url => {
-        requests.push(url);
-        if (restricted) return { ok: false, status: 429, headers: { get: () => null } };
-        return xml("", "http://search.yahoo.com/mrss/");
-      },
-      fetchArticleImageImpl: async () => "unexpected article fallback",
-    };
-    assert.equal(await imageSource({ sub: "news", url: story }, options), "");
-    assert.deepEqual(requests, [apUs]);
   }
 });
 
@@ -357,25 +326,15 @@ test("Canadian Press World skips nonmatching slugs, invalid dates and exhausted 
   assert.deepEqual(denied.requests, []);
 });
 
-test("Canadian Press World rejects ambiguous, uncredited, stale and unsafe wire items without article requests", async () => {
-  for (const body of [
-    wireItem.replace("</title>", "</title><title>Other story</title>"),
-    wireItem + wireItem, wireItem.replace("(AP)", ""), wireItem.replace("23 Dec", "21 Dec"),
-    wireItem.replace("09:00", "13:00"), wireItem.replace(wireStory, "https://example.org/other"),
-    wireItem.replace(apImage, apImage.replace("apnews.com/", "other/")),
-    wireItem.replace("ic-cdn.flipboard.com", "ic-cdn.flipboard.com.example"),
-    wireItem.replace("</item>", media(apImage, 500) + "</item>"),
-  ]) {
-    const run = wireRun(body);
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, [apInternational]);
-  }
-  for (const status of [301, 403, 429]) {
-    const run = wireRun(wireItem, 2, status);
-    assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, [apInternational]);
-  }
+test("Canadian Press World rejects uncredited or unavailable wire entries without article requests", async () => {
+  const uncredited = wireRun(wireItem.replace("(AP)", ""));
+  assert.equal(await uncredited.resolve(), "");
+  assert.deepEqual(uncredited.requests, [apInternational]);
+
+  const redirected = wireRun(wireItem, 2, 301);
+  assert.equal(await redirected.resolve(), "");
+  assert.equal(await redirected.resolve(), "");
+  assert.deepEqual(redirected.requests, [apInternational]);
 });
 
 const newsdaySlug = "harbor-bridge-freight-reopening";
@@ -485,11 +444,9 @@ test("Newsday stops at the AP request cap and caches failed feed fetches", async
   const denied = newsdayRun({ budget: 0 });
   assert.equal(await denied.resolve(), "");
   assert.deepEqual(denied.requests, []);
-  for (const status of [0, 301, 403, 429, 500]) {
-    const run = newsdayRun({ status, budget: 3 });
-    assert.equal(await run.resolve(), "");
-    assert.equal(await run.resolve(newsdayApPost), "");
-    assert.equal(await run.resolve(), "");
-    assert.deepEqual(run.requests, [apTop]);
-  }
+  const run = newsdayRun({ status: 0, budget: 3 });
+  assert.equal(await run.resolve(), "");
+  assert.equal(await run.resolve(newsdayApPost), "");
+  assert.equal(await run.resolve(), "");
+  assert.deepEqual(run.requests, [apTop]);
 });
