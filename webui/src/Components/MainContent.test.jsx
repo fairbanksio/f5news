@@ -45,10 +45,23 @@ describe('MainContent', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     delete window.REACT_APP_API;
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.resetAllMocks();
+  });
+
+  test('shows the Reddit access notice only when enabled', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: [] }) });
+    const notice = () => screen.queryByRole('status', { name: 'Reddit Access Notice' });
+    let view;
+    await act(async () => { view = renderMainContent(); });
+    expect(notice()).not.toBeInTheDocument();
+
+    vi.stubEnv('VITE_SHOW_REDDIT_ACCESS_NOTICE', 'true');
+    view.rerender(mainContentTree());
+    expect(notice()).toBeInTheDocument();
   });
 
   test('clears posts when a refresh returns a valid empty response', async () => {

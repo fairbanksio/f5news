@@ -6,6 +6,7 @@ import reutersLogoSrc from '../assets/reuters-logo.png';
 import politicoCoverSrc from '../assets/politico-cover.jpg';
 import techdirtLogoSrc from '../assets/techdirt-logo.png';
 import cnnLogoSrc from '../assets/cnn-logo.jpg';
+import laTimesLogoSrc from '../assets/la-times-logo.png';
 import newsdayLogoSrc from '../assets/newsday-logo.jpg';
 import {
   Badge,
@@ -92,6 +93,7 @@ const getPublisherFallback = post => {
     hostname = String(post.domain || '').toLowerCase();
   }
   if (hostname === 'axios.com' || hostname.endsWith('.axios.com')) return { src: axiosLogoSrc, label: 'Axios' };
+  if (hostname === 'latimes.com' || hostname.endsWith('.latimes.com')) return { src: laTimesLogoSrc, label: 'Los Angeles Times' };
   if (hostname === 'reuters.com' || hostname.endsWith('.reuters.com')) return { src: reutersLogoSrc, label: 'Reuters' };
   if (hostname === 'politico.com' || hostname.endsWith('.politico.com')) {
     return { src: politicoCoverSrc, label: 'Politico', minArticleWidth: 321, isPlaceholder: isSmallPreview, isLogo: false };
