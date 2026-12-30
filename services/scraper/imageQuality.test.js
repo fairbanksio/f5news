@@ -1073,6 +1073,94 @@ test("NBC New York requires a unique matching feed link, story ID and publisher 
   }
 });
 
+const apCacheUrl = "https://apnews.com/article/court-rules-on-media-access-0123456789abcdef0123456789abcdef";
+const otherApArticle = apCacheUrl.slice(0, -1) + "0";
+const apCachePhoto = "https://ic-cdn.flipboard.com/apnews.com/0123456789abcdef0123456789abcdef01234567/_xlarge.jpeg";
+const apRssPhoto = apCachePhoto.replace("01234567/_xlarge", "89abcdef/_xlarge");
+const apCachedPost = (overrides = {}) => record({
+  _id: "ap-news", sub: "news", domain: "apnews.com", url: apCacheUrl, created_utc: now.getTime() / 1000 - 3600,
+  author: "another-reader", title: "Court rules on access to media posts",
+  thumbnail: apCachePhoto, thumbnailMeasuredWidth: 1200,
+  thumbnailQualityCheckedAt: new Date(now.getTime() - 30 * 60 * 1000), ...overrides,
+});
+
+async function checkApArticleCache(donors, measure = () => 960) {
+  const stored = record({ domain: "apnews.com", url: apCacheUrl });
+  const requests = [];
+  const probes = [];
+  const events = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => [{ data: { ...stored } }],
+    mongooseClient: { connect: async () => {} }, newPostModel: model([stored, ...donors]), now: () => now,
+    logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+    imageSourceImpl: (post, options) => imageSource(post, {
+      ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async url => {
+        requests.push(url);
+        return new Response(`<rss><item><link>${apCacheUrl}</link><media:content medium="image" width="1200" url="${apRssPhoto}"/></item></rss>`, {
+          headers: { "content-type": "application/rss+xml" },
+        });
+      },
+    }),
+    fetchImageWidthImpl: async (image, options) => {
+      assert.equal(options.publisherOnly, true);
+      probes.push(image);
+      return measure(stored);
+    },
+  });
+  await handler({ subreddit: "politics", scheduled: true });
+  return { stored, requests, probes, job: events.find(event => event.eventType === "SCRAPER_JOB_COMPLETED") };
+}
+
+test("scheduled Politics reuses a recently measured exact AP cover from News", async () => {
+  for (const width of [960, 320]) {
+    const { stored, requests, probes, job } = await checkApArticleCache([apCachedPost()], () => width);
+    assert.equal(stored.thumbnail, apCachePhoto);
+    assert.equal(stored.thumbnailMeasuredWidth, width);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [apCachePhoto]);
+    assert.equal(job.publisherLookups, 0);
+    assert.equal(job.publisherImageChecks, 1);
+  }
+});
+
+test("scheduled Politics falls back to AP RSS for unusable or conflicting cached covers", async () => {
+  const cutoff = new Date(now.getTime() - 8 * 3600 * 1000);
+  for (const [reason, donors] of [
+    ["different article", [apCachedPost({ url: otherApArticle })]],
+    ["same feed", [apCachedPost({ sub: "politics" })]],
+    ["old post", [apCachedPost({ created_utc: cutoff.getTime() / 1000 })]],
+    ["old measurement", [apCachedPost({ thumbnailQualityCheckedAt: cutoff })]],
+    ["missing measurement", [apCachedPost({ thumbnailMeasuredWidth: undefined })]],
+    ["small measurement", [apCachedPost({ thumbnailMeasuredWidth: 320 })]],
+    ["untrusted host", [apCachedPost({ thumbnail: apCachePhoto.replace("flipboard.com", "flipboard.com.example") })]],
+    ["wrong publisher path", [apCachedPost({ thumbnail: apCachePhoto.replace("/apnews.com/", "/example.com/") })]],
+    ["undocumented image path", [apCachedPost({ thumbnail: apCachePhoto.replace("_xlarge.jpeg", "cover.jpeg") })]],
+    ["conflicting photos", [apCachedPost(), apCachedPost({ _id: "ap-world", sub: "worldnews", thumbnail: apRssPhoto })]],
+  ]) {
+    const { stored, requests, probes, job } = await checkApArticleCache(donors);
+    assert.equal(stored.thumbnail, apRssPhoto, reason);
+    assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss"], reason);
+    assert.deepEqual(probes, [apRssPhoto], reason);
+    assert.equal(job.publisherLookups, 1, reason);
+    assert.equal(job.publisherImageChecks, 1, reason);
+  }
+});
+
+test("scheduled Politics keeps its preview when AP remeasurement fails or the article changes", async () => {
+  for (const measure of [() => 140, () => null, post => {
+    post.url = otherApArticle;
+    return 960;
+  }]) {
+    const { stored, requests, probes, job } = await checkApArticleCache([apCachedPost()], measure);
+    assert.equal(stored.thumbnail, small);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [apCachePhoto]);
+    assert.equal(job.publisherImageChecks, 1);
+    assert.equal(job.publisherCoversUpdated, 0);
+  }
+});
+
 const nbcCacheUrl = "https://www.nbcnewyork.com/new-york/example-story/1234567/";
 const nbcCacheTile = "https://media.nbcnewyork.com/2024/05/Tile-NBC-New-York.png";
 const nbcCachePhoto = "https://media.nbcnewyork.com/2026/01/example.jpg?fit=1200,800";
