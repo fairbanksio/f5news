@@ -351,6 +351,29 @@ const findCover = async (articleUrl, title, load, canCheckRedirects = () => true
   return null;
 };
 
+// Bloomberg can share a photo across editions. Only the primary card's redirect proves the story.
+const sharedBloombergPhoto = (match, others, article, title, shortLink) => {
+  if (others.length !== 1 || match.original.title !== match.card.title ||
+      headline(match.card.title) !== headline(title) ||
+      headline(title).replaceAll(" ", "-") !== article.split("/").at(-1)) return false;
+  const { original, card } = others[0];
+  if (typeof card.uri !== "string" || !shortLink.test(card.uri) || original.uri !== card.uri ||
+      typeof card.title !== "string" || original.title !== card.title) return false;
+
+  // Require three common capitalized words, including a spelling that differs only by accents.
+  const names = text => new Set(text.normalize("NFC").match(/(?<!\p{L})\p{Lu}\p{Ll}{3,}(?!\p{L})/gu));
+  const primary = names(match.card.title);
+  const shared = new Set();
+  let accented = false;
+  for (const word of names(card.title)) {
+    const folded = word.normalize("NFD").replace(/\p{M}/gu, "");
+    if (!primary.has(folded)) continue;
+    shared.add(folded);
+    if (word !== folded) accented = true;
+  }
+  return accented && shared.size >= 3;
+};
+
 const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects, retryMissing) => {
   const cards = await load(feed);
   const matches = cards?.filter(({ original, card }) =>
@@ -369,8 +392,10 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
   }
   if (!match) return "";
   const { uri, thumb } = match.card;
-  if ((articlePath === reutersPath || [bloomberg, associatedPress, miamiHerald, americanProgress].includes(feed)) &&
-      cards.some(({ card }) => card.thumb === thumb && card.uri !== uri)) return "";
+  if (articlePath === reutersPath || [bloomberg, associatedPress, miamiHerald, americanProgress].includes(feed)) {
+    const others = cards.filter(({ card }) => card.thumb === thumb && card.uri !== uri);
+    if (others.length && (feed !== bloomberg || !sharedBloombergPhoto(match, others, article, title, shortLink))) return "";
+  }
   let destination = await load({ url: uri, redirectOnly: true });
   if (articlePath === reutersPath && match.original.title === match.card.title && /^https:\/\/trib\.al\/[a-zA-Z0-9]+$/.test(destination)) {
     destination = await load({ url: destination, redirectOnly: true });
