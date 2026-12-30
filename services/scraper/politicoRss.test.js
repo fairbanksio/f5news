@@ -117,7 +117,7 @@ test("Politico keeps White House on first checks and alternate retries", async (
   assert.deepEqual(requests, [feed]);
 });
 
-test("Politico World News Pentagon stories share one exact-path Defense lookup", async () => {
+test("Politico Pentagon stories in Politics and World News share one exact-path Defense lookup", async () => {
   const requests = [];
   let charges = 0;
   const options = {
@@ -127,13 +127,14 @@ test("Politico World News Pentagon stories share one exact-path Defense lookup",
   const query = { url: pentagonArticle, sub: "worldnews" };
   const retry = { thumbnailQualityCheckedAt: new Date("2026-12-21T02:05:00Z") };
   assert.equal(await imageSource({ ...query, url: pentagonArticle + "?ref=share" }, options), cover);
+  assert.equal(await imageSource({ ...query, sub: "politics" }, options), cover);
   assert.equal(await imageSource({ ...query, ...retry }, options), cover);
   assert.equal(await imageSource({ ...query, url: pentagonArticle.replace("01234567", "01234568") }, options), "");
   assert.deepEqual(requests, [defenseFeed]);
   assert.equal(charges, 1);
 });
 
-test("Politico limits the Pentagon preference to whole World News slug terms and retains White House retries", async () => {
+test("Politico limits Defense preference to whole Pentagon slug terms and retains White House retries", async () => {
   const substring = pentagonArticle.replace("pentagon-", "pentagonal-");
   const requests = [];
   const options = optionsFor(async url => {
@@ -143,7 +144,7 @@ test("Politico limits the Pentagon preference to whole World News slug terms and
   for (const query of [
     { ...sectionCheck, url: pentagonArticle, sub: "worldnews" },
     { url: pentagonArticle, sub: "news" },
-    { url: pentagonArticle, sub: "politics" },
+    { url: pentagonArticle, sub: "politics", thumbnailQualityCheckedAt: new Date("2026-12-21T02:05:00Z") },
     { url: substring, sub: "worldnews" },
     { url: article + "?topic=pentagon", sub: "worldnews" },
   ]) {

@@ -1210,6 +1210,13 @@ const politicoPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const politicoPhoto = value => {
+  if (typeof value !== "string" || /politico-cms-shared-graphic/i.test(value)) return "";
+  const asset = value.match(/^https:\/\/static\.politico\.com\/[\da-f]{2}\/[\da-f]{2}\/[\da-f]{28}\/(.+)$/i)?.[1];
+  return /^[\w.-]+\.(?:jpe?g|png)$/i.test(asset) ||
+    /^https-delivery-gettyimages\.com\/downloads\/\d+$/.test(asset) ? value : "";
+};
+
 const politicoSection = (article, sub, lastHour) => {
   if (sub === "politics") {
     let section;
@@ -1217,6 +1224,7 @@ const politicoSection = (article, sub, lastHour) => {
     else if (/[/-](?:trade|tariffs?)-/.test(article)) section = "trade";
     else if (!/[/-]white-house-/.test(article) &&
         /[/-](?:congress|senate|medicaid|house-(?:democrats|republicans|gop))-/.test(article)) section = "congress";
+    else if (/[/-]pentagon-/.test(article)) section = "defense";
     // Try the topic first, then rotate feeds within one lookup per check.
     if (section) return [section, "politics-news", "white-house"][(lastHour || 0) % 3];
   }
@@ -2292,6 +2300,8 @@ module.exports = {
   isGenericCover,
   publisherBudgetUrl,
   apArticlePath,
+  politicoPath,
+  politicoPhoto,
   bbcArticlePath,
   bbcPhoto,
   nbcNewYorkPath,

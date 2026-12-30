@@ -1156,8 +1156,13 @@ const apCachedPost = (overrides = {}) => record({
   thumbnailQualityCheckedAt: new Date(now.getTime() - 30 * 60 * 1000), ...overrides,
 });
 
-async function checkApArticleCache(donors, measure = () => 960) {
-  const stored = record({ domain: "apnews.com", url: apCacheUrl });
+const apCacheFixture = {
+  domain: "apnews.com", articleUrl: apCacheUrl,
+  feedMedia: `<media:content medium="image" width="1200" url="${apRssPhoto}"/>`,
+};
+
+async function checkArticleCache(donors, measure = () => 960, { domain, articleUrl, feedMedia, startingThumbnail = small, lastCheck } = apCacheFixture) {
+  const stored = record({ domain, url: articleUrl, thumbnail: startingThumbnail, thumbnailQualityCheckedAt: lastCheck });
   const requests = [];
   const probes = [];
   const events = [];
@@ -1169,7 +1174,7 @@ async function checkApArticleCache(donors, measure = () => 960) {
       ...options, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
       fetchImpl: async url => {
         requests.push(url);
-        return new Response(`<rss><item><link>${apCacheUrl}</link><media:content medium="image" width="1200" url="${apRssPhoto}"/></item></rss>`, {
+        return new Response(`<rss><item><link>${articleUrl}</link>${feedMedia}</item></rss>`, {
           headers: { "content-type": "application/rss+xml" },
         });
       },
@@ -1186,7 +1191,7 @@ async function checkApArticleCache(donors, measure = () => 960) {
 
 test("scheduled Politics reuses a recently measured exact AP cover from News", async () => {
   for (const width of [960, 320]) {
-    const { stored, requests, probes, job } = await checkApArticleCache([apCachedPost()], () => width);
+    const { stored, requests, probes, job } = await checkArticleCache([apCachedPost()], () => width);
     assert.equal(stored.thumbnail, apCachePhoto);
     assert.equal(stored.thumbnailMeasuredWidth, width);
     assert.deepEqual(requests, []);
@@ -1210,7 +1215,7 @@ test("scheduled Politics falls back to AP RSS for unusable or conflicting cached
     ["undocumented image path", [apCachedPost({ thumbnail: apCachePhoto.replace("_xlarge.jpeg", "cover.jpeg") })]],
     ["conflicting photos", [apCachedPost(), apCachedPost({ _id: "ap-world", sub: "worldnews", thumbnail: apRssPhoto })]],
   ]) {
-    const { stored, requests, probes, job } = await checkApArticleCache(donors);
+    const { stored, requests, probes, job } = await checkArticleCache(donors);
     assert.equal(stored.thumbnail, apRssPhoto, reason);
     assert.deepEqual(requests, ["https://flipboard.com/@associatedpress/politics-h8vn14lnz.rss"], reason);
     assert.deepEqual(probes, [apRssPhoto], reason);
@@ -1224,10 +1229,84 @@ test("scheduled Politics keeps its preview when AP remeasurement fails or the ar
     post.url = otherApArticle;
     return 960;
   }]) {
-    const { stored, requests, probes, job } = await checkApArticleCache([apCachedPost()], measure);
+    const { stored, requests, probes, job } = await checkArticleCache([apCachedPost()], measure);
     assert.equal(stored.thumbnail, small);
     assert.deepEqual(requests, []);
     assert.deepEqual(probes, [apCachePhoto]);
+    assert.equal(job.publisherImageChecks, 1);
+    assert.equal(job.publisherCoversUpdated, 0);
+  }
+});
+
+const politicoCacheUrl = "https://www.politico.com/news/2026/11/06/pentagon-releases-defense-report-01234567";
+const politicoImageShard = "https://static.politico.com/ab/cd/0123456789abcdef0123456789ab/";
+const politicoGettyPhoto = politicoImageShard + "https-delivery-gettyimages.com/downloads/123456";
+const politicoRssPhoto = politicoImageShard + "rss-photo.jpg";
+const politicoCacheFixture = {
+  domain: "politico.com", articleUrl: politicoCacheUrl,
+  feedMedia: `<media:content type="image/jpeg" url="${politicoRssPhoto}"><media:thumbnail url="${politicoRssPhoto}"/></media:content>`,
+};
+const politicoCachedPost = (overrides = {}) => record({
+  _id: "politico-worldnews", sub: "worldnews", domain: "politico.com", url: politicoCacheUrl,
+  created_utc: now.getTime() / 1000 - 3600, author: "another-reader", title: "Pentagon releases a report",
+  thumbnail: politicoGettyPhoto, thumbnailMeasuredWidth: 1200,
+  thumbnailQualityCheckedAt: new Date(now.getTime() - 30 * 60 * 1000), ...overrides,
+});
+
+const checkPoliticoArticleCache = (donors, measure, startingThumbnail = null) =>
+  checkArticleCache(donors, measure, { ...politicoCacheFixture, startingThumbnail });
+
+test("scheduled Politics remeasures an exact recent Politico cover from World News", async () => {
+  for (const thumbnail of [politicoGettyPhoto, politicoImageShard + "photo.jpg", politicoImageShard + "graphic.png"]) {
+    const { stored, requests, probes, job } = await checkPoliticoArticleCache([politicoCachedPost({ thumbnail })]);
+    assert.equal(stored.thumbnail, thumbnail);
+    assert.equal(stored.thumbnailMeasuredWidth, 960);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [thumbnail]);
+    assert.equal(job.publisherLookups, 0);
+    assert.equal(job.publisherImageChecks, 1);
+  }
+});
+
+test("scheduled Politics uses Defense RSS when a Politico donor is unusable or ambiguous", async () => {
+  const stale = new Date(now.getTime() - 8 * 3600 * 1000);
+  for (const [reason, donors] of [
+    ["no donor", []],
+    ["different article", [politicoCachedPost({ url: politicoCacheUrl.replace("01234567", "01234568") })]],
+    ["missing measurement", [politicoCachedPost({ thumbnailMeasuredWidth: undefined })]],
+    ["stale measurement", [politicoCachedPost({ thumbnailQualityCheckedAt: stale })]],
+    ["generic graphic", [politicoCachedPost({ thumbnail: politicoImageShard + "politico-cms-shared-graphic-1120x629.jpg" })]],
+    ["untrusted host", [politicoCachedPost({ thumbnail: politicoGettyPhoto.replace("static.politico.com", "static.politico.com.example") })]],
+    ["untrusted protocol", [politicoCachedPost({ thumbnail: politicoGettyPhoto.replace("https:", "http:") })]],
+    ["wrong image path", [politicoCachedPost({ thumbnail: politicoImageShard + "https-delivery-gettyimages.com/downloads/story" })]],
+    ["conflicting photos", [politicoCachedPost(), politicoCachedPost({ _id: "politico-news", sub: "news", thumbnail: politicoRssPhoto })]],
+  ]) {
+    const { stored, requests, probes, job } = await checkPoliticoArticleCache(donors);
+    assert.equal(stored.thumbnail, politicoRssPhoto, reason);
+    assert.deepEqual(requests, ["https://rss.politico.com/defense.xml"], reason);
+    assert.deepEqual(probes, [politicoRssPhoto], reason);
+    assert.equal(job.publisherLookups, 1, reason);
+    assert.equal(job.publisherImageChecks, 1, reason);
+  }
+});
+
+test("scheduled Politics tries RSS when a Politico photo has no newer measurement", async () => {
+  const lastCheck = new Date(now.getTime() - 2 * 3600 * 1000);
+  const donor = politicoCachedPost({ thumbnailQualityCheckedAt: lastCheck });
+  const result = await checkArticleCache([donor], undefined, { ...politicoCacheFixture, lastCheck });
+  assert.deepEqual(result.requests, ["https://rss.politico.com/defense.xml"]);
+  assert.deepEqual(result.probes, [politicoRssPhoto]);
+});
+
+test("scheduled Politics keeps the preview when Politico remeasurement fails or the article changes", async () => {
+  for (const measure of [() => null, post => {
+    post.url = politicoCacheUrl.replace("01234567", "01234568");
+    return 960;
+  }]) {
+    const { stored, requests, probes, job } = await checkPoliticoArticleCache([politicoCachedPost()], measure, small);
+    assert.equal(stored.thumbnail, small);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [politicoGettyPhoto]);
     assert.equal(job.publisherImageChecks, 1);
     assert.equal(job.publisherCoversUpdated, 0);
   }
