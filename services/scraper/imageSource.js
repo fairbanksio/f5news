@@ -1220,6 +1220,9 @@ const politicoSection = (article, sub, lastHour) => {
     // Try the topic first, then rotate feeds within one lookup per check.
     if (section) return [section, "politics-news", "white-house"][(lastHour || 0) % 3];
   }
+  if (sub === "worldnews" && /[/-]pentagon-/.test(article)) {
+    return lastHour === null || lastHour % 2 === 0 ? "defense" : "white-house";
+  }
   if (lastHour === null || lastHour % 2 !== 1) return "white-house";
   if (sub === "worldnews") return "defense";
   return sub === "politics" ? "politics-news" : "white-house";
