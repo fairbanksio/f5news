@@ -1493,7 +1493,34 @@ const washingtonTimesPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+// Updated headlines change the slug. The publication date and article ID stay fixed.
+const moscowTimesPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.themoscowtimes.com" || url.username || url.password || url.hash ||
+      [...url.searchParams.keys()].some(key => !key.startsWith("utm_"))) return "";
+  const path = url.pathname.match(/^\/(\d{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|[12]\d|3[01]))\/[a-z0-9-]+-(a\d+)\/?$/);
+  return path ? path[1] + "/" + path[2] : "";
+};
+
+const moscowTimesImage = (item, article) => {
+  const [year, , , id] = article.split("/");
+  const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1]?.trim();
+  const media = item.match(/<media:content\b[^>]*>/gi);
+  const thumbs = item.match(/<media:thumbnail\b[^>]*>/gi);
+  if (guid !== `tag:themoscowtimes.com,${year}:en/${id}` || item.match(/<guid\b/gi)?.length !== 1 ||
+      media?.length !== 1 || thumbs?.length !== 1 || /<media:restriction\b/i.test(item) ||
+      [media[0], thumbs[0]].some(tag => tag.match(/\surl\s*=/gi)?.length !== 1 || !tag.endsWith("/>"))) return "";
+  const { url, type, medium, width, height } = parseAttributes(media[0]);
+  const thumb = parseAttributes(thumbs[0]);
+  const extension = url?.match(/^https:\/\/static\.themoscowtimes\.com\/image\/og\/[a-f0-9]{2}\/[\w.-]+\.(jpe?g|webp)$/i)?.[1];
+  if (!extension || type !== (/^webp$/i.test(extension) ? "image/webp" : "image/jpeg") ||
+      medium !== "image" || !(Number(width) > 320) || !(Number(height) > 0) ||
+      thumb.url !== url || thumb.width !== width || thumb.height !== height) return "";
+  return url;
+};
+
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.themoscowtimes.com/rss/news", articlePath: moscowTimesPath, useF5Agent: true },
   { url: "https://www.washingtontimes.com/rss/headlines/news/politics/", articlePath: washingtonTimesPath,
     subreddit: "politics", feedOnly: true, imageHost: "twt-thumbs.washtimes.com", enclosurePath: "/media/image/" },
   { url: "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", articlePath: wsjWorldPath,
@@ -1663,15 +1690,17 @@ const publisherFeedImages = (xml, feed) => {
     }
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
-  if ([elPasoMattersPath, kxanInvestigationsPath].includes(articlePath) &&
+  const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath;
+  if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
-  if (articlePath === kxanInvestigationsPath &&
+  if (strictItems &&
       markup.match(/<item\b/gi)?.length !== markup.match(/<\/item\s*>/gi)?.length) return images;
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if (articlePath === kxanInvestigationsPath && /<item\b/i.test(item)) return new Map();
-    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath, euromaidanPath, elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath].includes(articlePath) &&
+    if (strictItems && /<item\b/i.test(item)) return new Map();
+    if ((strictItems || [iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath,
+      calMattersPath, euromaidanPath, elPasoMattersPath, uPoliticsPath].includes(articlePath)) &&
         item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
@@ -1686,12 +1715,16 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if ([iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath, washingtonTimesPath, kxanInvestigationsPath].includes(articlePath) ||
+    if (strictItems || [iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) ||
         feed.url === AP_SPORTS_FEED ||
         imageHost === FRANCE24_IMAGE_HOST || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
+    }
+    if (articlePath === moscowTimesPath) {
+      images.set(article, moscowTimesImage(item, article));
+      continue;
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
@@ -2213,7 +2246,7 @@ const imageSource = async (data, options = {}) => {
         const second = await load({ ...feed, url: feed.url + "?paged=2" });
         return second?.get(article) || "";
       }
-      if ([elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath].includes(feed.articlePath) &&
+      if ([elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath, moscowTimesPath].includes(feed.articlePath) &&
           (!images?.size || images.has(article))) return "";
       if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
           feed.url === AP_TOP_STORIES_FEED) return "";
