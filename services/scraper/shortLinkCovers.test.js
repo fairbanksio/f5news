@@ -118,6 +118,58 @@ for (const { name, article, handle, shortHost, did, sub } of [
   if (name === "Bloomberg") {
     const headline = "Example officials review council funding after the public vote";
     const revised = "Example officials review council emergency budget after the public vote";
+    const tradeTitle = "Mexico, Canada and Panama agree to reopen regional trade talks";
+    const tradeStory = "https://www.bloomberg.com/news/articles/2026-12-22/mexico-canada-and-panama-agree-to-reopen-regional-trade-talks";
+    const translatedTitle = "México, Canadá y Panamá acuerdan reanudar las negociaciones comerciales regionales";
+    const tradeCard = () => withTitle(tradeTitle);
+    const reusedTradeCard = (headline = translatedTitle, suffix = "2") => {
+      const entry = withTitle(headline);
+      const uri = `https://${shortHost}/Fixture${suffix}`;
+      entry.post.uri = `at://${did}/app.bsky.feed.post/fixture${suffix}`;
+      entry.post.record.text = `${headline} ${uri}`;
+      entry.post.record.embed.external.uri = uri;
+      entry.post.embed.external.uri = uri;
+      return entry;
+    };
+
+    test("Bloomberg can use a translated cover only after checking the exact story redirect", async () => {
+      for (const [location, budget, result] of [
+        [tradeStory + "?tracking=fixture", 2, thumb],
+        [tradeStory + "-other", 2, ""],
+        [tradeStory, 1, ""],
+      ]) {
+        const run = setup({ feed: [reusedTradeCard(), tradeCard()], location, budget, trackBudget: true });
+        assert.equal(await run.resolve(tradeStory, tradeTitle), result);
+        assert.deepEqual(run.requests, expected.slice(0, budget));
+        assert.equal(run.articles, 0);
+      }
+    });
+
+    test("Bloomberg rejects ambiguous or weak translated cover matches before checking links", async () => {
+      const conflictingTitle = reusedTradeCard();
+      conflictingTitle.post.record.embed.external.title = "Different official title";
+      const conflictingLink = reusedTradeCard();
+      conflictingLink.post.record.embed.external.uri += "Other";
+      const conflictingPrimary = tradeCard();
+      conflictingPrimary.post.record.embed.external.title = tradeTitle + " Today";
+      for (const [description, feed, url, title] of [
+        ["extra reuse", [tradeCard(), reusedTradeCard(), reusedTradeCard("Another regional story", "3")]],
+        ["unrelated headline", [tradeCard(), reusedTradeCard("Brasil y Chile negocian un nuevo acuerdo regional")]],
+        ["only two distinct names", [tradeCard(), reusedTradeCard("México y Canadá reciben a México para negociar")]],
+        ["lowercase name", [tradeCard(), reusedTradeCard(translatedTitle.replace("Panamá", "panamá"))]],
+        ["all names have the same spelling", [tradeCard(), reusedTradeCard("Mexico, Canada and Panama set new border rules")]],
+        ["conflicting translated title", [tradeCard(), conflictingTitle]],
+        ["conflicting translated link", [tradeCard(), conflictingLink]],
+        ["conflicting primary title", [conflictingPrimary, reusedTradeCard()]],
+        ["different article slug", [tradeCard(), reusedTradeCard()], tradeStory + "-today"],
+        ["one extra headline word", [tradeCard(), reusedTradeCard()], tradeStory, "Today " + tradeTitle],
+      ]) {
+        const run = setup({ feed, location: url || tradeStory });
+        assert.equal(await run.resolve(url || tradeStory, title || tradeTitle), "", description);
+        assert.deepEqual(run.requests, [expected[0]], description);
+        assert.equal(run.articles, 0, description);
+      }
+    });
 
     test("Bloomberg requires an exact redirect even after a short headline revision", async () => {
       for (const [location, result] of [[article + "?source=fixture", thumb], [article + "-other", ""]]) {
