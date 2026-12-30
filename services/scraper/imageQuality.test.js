@@ -24,7 +24,7 @@ const matches = (post, filter) => Object.entries(filter).every(([field, value]) 
     if (operator === "$in") return operand.includes(post[field] ?? null);
     if (operator === "$nin") return !operand.includes(post[field]);
     if (operator === "$gt") return post[field] > operand;
-    if (operator === "$lt") return post[field] < operand;
+    if (operator === "$lt") return post[field] != null && post[field] < operand;
     if (operator === "$regex") return new RegExp(operand, value.$options).test(post[field] || "");
     if (operator === "$options") return true;
     throw new Error(`Unsupported query operator ${operator}`);
@@ -67,9 +67,13 @@ const model = (posts) => ({
     let selected = posts.filter((post) => matches(post, filter));
     if (projection?._id === 1) {
       assert.deepEqual(projection, { _id: 1, created_utc: 1, thumbnail: 1 });
-      assert.deepEqual(options, { lean: true, sort: { upvoteCount: -1, created_utc: 1 }, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 });
+      const fallback = options.sort.created_utc === -1;
+      const sort = fallback ? { created_utc: -1, upvoteCount: -1 } : { upvoteCount: -1, created_utc: 1 };
+      assert.deepEqual(options, { lean: true, sort, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 });
       assert.deepEqual(filter.upvoteCount, { $gt: 5 });
-      return Promise.resolve(selected.sort((a, b) => b.upvoteCount - a.upvoteCount || a.created_utc - b.created_utc)
+      const compare = fallback ? (a, b) => b.created_utc - a.created_utc || b.upvoteCount - a.upvoteCount :
+        (a, b) => b.upvoteCount - a.upvoteCount || a.created_utc - b.created_utc;
+      return Promise.resolve(selected.sort(compare)
         .slice(0, options.limit).map(({ _id, created_utc, thumbnail }) => ({ _id, created_utc, thumbnail })));
     }
     return {
@@ -401,6 +405,74 @@ test("scheduled covers prioritize the posts API window and spend spare slots on 
     await handler({ subreddit: "politics", scheduled: true });
     assert.deepEqual(lookups, hour >= 11 ? ["waiting", "recent", "older"] : ["older", "boundary", "waiting"]);
   }
+});
+
+test("scheduled Politics repairs unchecked older fallback cards within the existing budgets", async () => {
+  let current = now;
+  const seconds = now.getTime() / 1000;
+  const story = (_id, hoursAgo, overrides = {}) => record({
+    _id, created_utc: seconds - hoursAgo * 3600, upvoteCount: 40,
+    url: `https://publisher.example/${_id}`, ...overrides,
+  });
+  const blank = story("blank", 12, { thumbnail: null, thumbnailQualityCheckedAt: null });
+  const tiny = story("tiny", 11);
+  const third = story("third", 10);
+  const next = story("next", 9);
+  const checked = story("checked", 8.5, { thumbnail: null, thumbnailQualityCheckedAt: new Date(seconds * 1000 - 7_200_000) });
+  const rank21 = story("rank-21", 13, { upvoteCount: 1000 });
+  const lowVotes = story("low-votes", 7, { upvoteCount: 5 });
+  const covered = Array.from({ length: 15 }, (_, index) => story(`covered-${index}`, 6, { thumbnail: large, author: `reader-${index}` }));
+  const attempts = [];
+  const probes = [];
+  const events = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => [{ data: { ...covered[0], ups: 40 } }],
+    mongooseClient: { connect: async () => {} }, newPostModel: model([blank, tiny, third, next, checked, rank21, lowVotes, ...covered]),
+    now: () => current, logger: { ...logger, log: line => events.push(JSON.parse(line)) },
+    imageSourceImpl: async (post, { takePublisherRequest }) => {
+      if (!takePublisherRequest()) return "";
+      attempts.push(post._id);
+      return `https://publisher.example/${post._id}.jpg`;
+    },
+    fetchImageWidthImpl: async image => {
+      probes.push(image);
+      return image.endsWith("tiny.jpg") ? null : 1200;
+    },
+  });
+  const event = { subreddit: "politics", scheduled: true };
+  await handler(event);
+  assert.deepEqual(attempts, ["blank", "tiny", "third"]);
+  assert.equal(blank.thumbnailMeasuredWidth, 1200);
+  assert.equal(tiny.thumbnail, small);
+  assert.equal(tiny.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  assert.equal(next.thumbnailQualityCheckedAt, undefined);
+  const job = events.find(entry => entry.eventType === "SCRAPER_JOB_COMPLETED");
+  assert.equal(job.publisherLookups, 3);
+  assert.equal(job.publisherImageChecks, 3);
+  assert.equal(probes.length, 3);
+
+  current = new Date(now.getTime() + 2 * 3600_000);
+  await handler(event);
+  assert.deepEqual(attempts, ["blank", "tiny", "third", "next"]);
+  assert.equal(next.thumbnailMeasuredWidth, 1200);
+  assert.equal(tiny.thumbnailQualityCheckedAt.getTime(), now.getTime());
+  assert.equal(rank21.thumbnailQualityCheckedAt, undefined);
+  assert.equal(lowVotes.thumbnailQualityCheckedAt, undefined);
+});
+
+test("scheduled World News leaves older fallback covers alone while the normal feed has a card", async () => {
+  const sub = "worldnews";
+  const visible = record({ sub, upvoteCount: 40, thumbnail: large });
+  const old = record({ _id: "old", sub, created_utc: now.getTime() / 1000 - 10 * 3600, upvoteCount: 20, thumbnail: null });
+  const attempts = [];
+  const handler = createFetchPosts({
+    scrapePostsImpl: async () => [{ data: { ...visible, ups: 40 } }],
+    mongooseClient: { connect: async () => {} }, newPostModel: model([visible, old]), now: () => now, logger,
+    imageSourceImpl: async post => { attempts.push(post._id); return ""; },
+  });
+  await handler({ subreddit: sub, scheduled: true });
+  assert.deepEqual(attempts, []);
+  assert.equal(old.thumbnailQualityCheckedAt, undefined);
 });
 
 for (const subreddit of ["politics", "worldnews"]) {
