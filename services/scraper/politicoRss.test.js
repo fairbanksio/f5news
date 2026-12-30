@@ -68,6 +68,7 @@ test("Politico rejects unsafe, foreign, ambiguous, generic, and fake feed media 
 });
 
 const sectionCheck = { url: article, thumbnailQualityCheckedAt: new Date("2026-12-21T01:05:00Z") };
+const defenseFeed = "https://rss.politico.com/defense.xml";
 const technologyFeed = "https://rss.politico.com/technology.xml";
 const tradeFeed = "https://rss.politico.com/trade.xml";
 const congressFeed = "https://rss.politico.com/congress.xml";
@@ -77,6 +78,7 @@ const tariffsArticle = article.replace("sample-story-01234567", "lawmakers-debat
 const aiArticle = article.replace("sample-story", "lawmakers-debate-ai-rules");
 const artificialIntelligenceArticle = article.replace("sample-story-01234567", "artificial-intelligence-hearing-01234568");
 const congressArticle = article.replace("sample-story", "congress-returns");
+const pentagonArticle = article.replace("sample-story", "pentagon-releases-defense-report");
 const png = cover.replace("sample.jpg", "illustration.png");
 const getty = cover.replace("sample.jpg", "https-delivery-gettyimages.com/downloads/123456");
 const credited = media(getty, getty, "application/octet-stream").replace("<media:thumbnail",
@@ -112,6 +114,41 @@ test("Politico keeps White House on first checks and alternate retries", async (
   const query = { url: article, sub: "politics" };
   assert.equal(await imageSource(query, options), cover);
   assert.equal(await imageSource({ ...query, thumbnailQualityCheckedAt: new Date("2026-12-21T02:00:00Z") }, options), cover);
+  assert.deepEqual(requests, [feed]);
+});
+
+test("Politico World News Pentagon stories share one exact-path Defense lookup", async () => {
+  const requests = [];
+  let charges = 0;
+  const options = {
+    ...optionsFor(async url => { requests.push(url); return response(item(pentagonArticle)); }),
+    takePublisherRequest: () => ++charges <= 1,
+  };
+  const query = { url: pentagonArticle, sub: "worldnews" };
+  const retry = { thumbnailQualityCheckedAt: new Date("2026-12-21T02:05:00Z") };
+  assert.equal(await imageSource({ ...query, url: pentagonArticle + "?ref=share" }, options), cover);
+  assert.equal(await imageSource({ ...query, ...retry }, options), cover);
+  assert.equal(await imageSource({ ...query, url: pentagonArticle.replace("01234567", "01234568") }, options), "");
+  assert.deepEqual(requests, [defenseFeed]);
+  assert.equal(charges, 1);
+});
+
+test("Politico limits the Pentagon preference to whole World News slug terms and retains White House retries", async () => {
+  const substring = pentagonArticle.replace("pentagon-", "pentagonal-");
+  const requests = [];
+  const options = optionsFor(async url => {
+    requests.push(url);
+    return response(item(pentagonArticle) + item(substring) + item());
+  });
+  for (const query of [
+    { ...sectionCheck, url: pentagonArticle, sub: "worldnews" },
+    { url: pentagonArticle, sub: "news" },
+    { url: pentagonArticle, sub: "politics" },
+    { url: substring, sub: "worldnews" },
+    { url: article + "?topic=pentagon", sub: "worldnews" },
+  ]) {
+    assert.equal(await imageSource(query, options), cover);
+  }
   assert.deepEqual(requests, [feed]);
 });
 
