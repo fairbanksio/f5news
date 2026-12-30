@@ -1272,14 +1272,17 @@ const nbcNewYorkPhoto = value => {
   return image.href;
 };
 
-const datedArticlePath = host => value => {
+const datedArticlePath = (host, trackingOnly = false) => value => {
   const url = URL.parse(value);
   if (!url || url.hostname !== host ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
+      (trackingOnly && (url.hash || [...url.searchParams.keys()].some(key => !key.startsWith("utm_")))) ||
       !/^\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
+const EL_PASO_MATTERS_ORIGIN = "https://elpasomatters.org";
+const elPasoMattersPath = datedArticlePath("elpasomatters.org", true);
 const euromaidanPath = datedArticlePath("euromaidanpress.com");
 const mississippiTodayPath = datedArticlePath("mississippitoday.org");
 
@@ -1517,6 +1520,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: KANSAS_REFLECTOR_FEED, articlePath: datedArticlePath("kansasreflector.com"), imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://lawandcrime.com/feed/", articlePath: lawCrimePath, feedOnly: true,
     featuredImagePath: "/lc/cnt/uploads/" },
+  { url: EL_PASO_MATTERS_ORIGIN + "/feed/", articlePath: elPasoMattersPath,
+    imageHost: "i0.wp.com", featuredImagePath: "/elpasomatters.org/wp-content/uploads/" },
   { url: "https://nativenewsonline.net/feed/", articlePath: nativeNewsPath, feedOnly: true,
     imageHost: "i0.wp.com", featuredImagePath: "/nativenewsonline.net/wp-content/uploads/" },
   { url: "https://whowhatwhy.org/feed/", articlePath: whoWhatWhyPath, feedOnly: true, imageInDescription: true,
@@ -1585,6 +1590,12 @@ const publisherFeaturedImage = (content, { imageHost, featuredImagePath: path, i
   const original = checkOriginal && URL.parse(src);
   if (checkOriginal && (original?.hostname !== imageHost || !isPublisherUrl(src, { httpsOnly: true }) ||
       !original.pathname.startsWith(path) || !/\.(?:jpe?g|webp|png)$/i.test(original.pathname))) return "";
+  if (articlePath === elPasoMattersPath) {
+    if (original.hash || !/^\d+$/.test(width) || Number(width) < 320 ||
+        !/^\d{4}\/(?:0[1-9]|1[0-2])\/[\w.-]+\.(?:jpe?g|webp|png)$/i.test(original.pathname.slice(path.length))) return "";
+    // The proxy embeds the publisher's original uploads path. Measure the original on the publisher host.
+    return EL_PASO_MATTERS_ORIGIN + original.pathname.slice("/elpasomatters.org".length);
+  }
   const candidates = [...(srcset || "").matchAll(/([^\s,]+)\s+(\d+)w\s*(?:,|$)/g)]
     .map(([, url, size]) => ({ url, width: Number(size) }));
   candidates.push({ url: src, width: Number(width) });
@@ -1611,10 +1622,11 @@ const publisherFeedImages = (xml, feed) => {
     }
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
+  if (articlePath === elPasoMattersPath && !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath, euromaidanPath].includes(articlePath) &&
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath, euromaidanPath, elPasoMattersPath].includes(articlePath) &&
         item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
@@ -1692,7 +1704,7 @@ const publisherFeedImages = (xml, feed) => {
       continue;
     }
     if (featuredImagePath) {
-      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath, euromaidanPath].includes(articlePath)) {
+      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath, euromaidanPath, elPasoMattersPath].includes(articlePath)) {
         const duplicate = images.has(article);
         images.set(article, "");
         if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
@@ -1700,7 +1712,7 @@ const publisherFeedImages = (xml, feed) => {
       const element = imageInDescription ? /<description\b[^>]*>(\s*)<\/description\s*>/di :
         /<content:encoded\b[^>]*>(\s*)<\/content:encoded\s*>/di;
       const content = element.exec(item);
-      if (!content) continue;
+      if (!content || (articlePath === elPasoMattersPath && item.match(/<content:encoded\b/gi)?.length !== 1)) continue;
       const [start, end] = content.indices[1];
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), feed);
@@ -2147,6 +2159,7 @@ const imageSource = async (data, options = {}) => {
         const second = await load({ ...feed, url: feed.url + "?paged=2" });
         return second?.get(article) || "";
       }
+      if (feed.articlePath === elPasoMattersPath && (!images?.size || images.has(article))) return "";
       if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
           feed.url === AP_TOP_STORIES_FEED) return "";
       break;
@@ -2187,6 +2200,7 @@ module.exports = {
   GENERIC_COVERS,
   isGenericCover,
   publisherBudgetUrl,
+  apArticlePath,
   bbcArticlePath,
   bbcPhoto,
   nbcNewYorkPath,
