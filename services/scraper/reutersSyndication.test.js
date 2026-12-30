@@ -458,6 +458,26 @@ function truncatedPost(partnerSlug = longerPartnerSlug, headline = truncatedTitl
   });
 }
 
+test("Reuters requires the complete partner slug and headline when a long URL drops two words", async () => {
+  const headline = "Example council reviews technical reports in neighborhood housing permits after voting";
+  const full = headline.toLowerCase().replaceAll(" ", "-");
+  const lookup = `https://wzuu.com/wp-json/wp/v2/posts?slug=${full}&per_page=2`;
+  const post = truncatedPost(full, headline);
+  for (const [posts, result] of [
+    [[post], image],
+    [[truncatedPost(full, headline.replace("voting", "debate"))], ""],
+    [[truncatedPost(full.replace("-in-", "-"), headline)], ""],
+    [[truncatedPost(full + "-today", headline)], ""],
+    [[post, post], ""],
+  ]) {
+    const run = searchRun(posts, { expectedPartner: lookup });
+    assert.equal(await run.resolve(truncatedArticle, headline), result);
+    assert.equal(await run.resolve(truncatedArticle, headline, retryFields), result);
+    assert.deepEqual(run.requests.map(request => request.url), [social, lookup]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 test("Reuters verifies one trailing partner slug word with an exact revised headline", async () => {
   assert.equal(truncatedSlug.length, 70);
   const run = searchRun([truncatedPost()], { expectedPartner: truncatedSearchUrl });
