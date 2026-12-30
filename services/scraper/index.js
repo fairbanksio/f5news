@@ -21,6 +21,8 @@ const {
   isGenericCover,
   publisherBudgetUrl,
   apArticlePath,
+  politicoPath,
+  politicoPhoto,
   bbcArticlePath,
   bbcPhoto,
   nbcNewYorkPath,
@@ -311,7 +313,7 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
   const fields = {};
   if (qualityCheckedAt) {
     postKey.thumbnail = data.thumbnail === undefined ? { $exists: false } : data.thumbnail;
-    if (apArticlePath(data.url)) postKey.url = data.url;
+    if (apArticlePath(data.url) || politicoPath(data.url)) postKey.url = data.url;
     if (data.thumbnailMeasuredWidth > 320 && BBC_NEWS_PHOTO.test(data.thumbnail)) {
       postKey.url = data.url;
       postKey.thumbnailMeasuredWidth = data.thumbnailMeasuredWidth;
@@ -452,14 +454,16 @@ const photoSource = (url, bbcPath, tileArticlePath) => {
     photo: nbcNewYorkPhoto, stage: "nbc_photo_query",
   };
   if (apArticlePath(url)) return { urls: [url], photo: apFlipboardPhoto, stage: "ap_photo_query" };
+  if (politicoPath(url)) return { urls: [url], photo: politicoPhoto, stage: "politico_photo_query" };
 };
 
 // Recheck a recently measured photo only when the exact story has one unambiguous image.
 const recentPublisherPhoto = async (newPostModel, { urls, photo }, { subreddit, post, bbcAsset, now, deadline }) => {
   const after = now().getTime() - IMAGE_BACKFILL_LOOKBACK_SECONDS * 1000;
-  // After a failed BBC check, try the article unless another card has a newer measurement.
+  // After a failed recheck, let the publisher route run unless another card has a newer measurement.
   const lastCheck = post.thumbnailQualityCheckedAt;
-  const measuredAfter = photo === bbcPhoto && !bbcAsset && lastCheck > after ? lastCheck : new Date(after);
+  const needsNewer = photo === politicoPhoto || (photo === bbcPhoto && !bbcAsset);
+  const measuredAfter = needsNewer && lastCheck > after ? lastCheck : new Date(after);
   const rows = await newPostModel.find({
     ...(photo !== bbcPhoto ? { sub: { $ne: subreddit } } : {}),
     url: { $in: urls }, created_utc: { $gt: Math.floor(after / 1000) },
