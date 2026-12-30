@@ -1293,6 +1293,14 @@ const sectionArticlePath = host => value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const uPoliticsPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://upolitics.com" || url.username || url.password || url.hash ||
+      [...url.searchParams.keys()].some(key => !key.startsWith("utm_")) ||
+      !/^\/news\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const nativeNewsPath = sectionArticlePath("nativenewsonline.net");
 const lawCrimePath = sectionArticlePath("lawandcrime.com");
 
@@ -1520,6 +1528,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: KANSAS_REFLECTOR_FEED, articlePath: datedArticlePath("kansasreflector.com"), imageHost: "kansasreflector.com", featuredImagePath: "/wp-content/uploads/" },
   { url: "https://lawandcrime.com/feed/", articlePath: lawCrimePath, feedOnly: true,
     featuredImagePath: "/lc/cnt/uploads/" },
+  { url: "https://upolitics.com/feed/", articlePath: uPoliticsPath, timeoutMs: 2000,
+    imageHost: "upolitics.com", featuredImagePath: "/wp-content/uploads/" },
   { url: EL_PASO_MATTERS_ORIGIN + "/feed/", articlePath: elPasoMattersPath,
     imageHost: "i0.wp.com", featuredImagePath: "/elpasomatters.org/wp-content/uploads/" },
   { url: "https://nativenewsonline.net/feed/", articlePath: nativeNewsPath, feedOnly: true,
@@ -1570,6 +1580,14 @@ const lawCrimePhoto = (html, path) => {
 const publisherFeaturedImage = (content, { imageHost, featuredImagePath: path, imageInDescription, articlePath }) => {
   const html = content.match(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/)?.[1];
   if (articlePath === lawCrimePath) return lawCrimePhoto(html, path);
+  if (articlePath === uPoliticsPath) {
+    const lead = html?.match(/^\s*<div\b[^>]*>\s*(<img\b[^>]*>)\s*<\/div>/i);
+    if (!lead) return "";
+    const { src, width } = parseAttributes(lead[1]);
+    const prefix = "https://" + imageHost + path;
+    return /^\d+$/.test(width) && Number(width) >= 320 && src?.startsWith(prefix) &&
+      /^\d{4}\/(?:0[1-9]|1[0-2])\/[\w.-]+\.(?:jpe?g|webp|png)$/i.test(src.slice(prefix.length)) ? src : "";
+  }
   const wordpress = imageHost === "euromaidanpress.com";
   const leadingImage = wordpress ? /^\s*<p>\s*(<img\b[^>]*>)/i :
     imageInDescription ? /^\s*(<img\b[^>]*>)/i : /^\s*<figure\b[^>]*>\s*(<img\b[^>]*>)/i;
@@ -1626,7 +1644,7 @@ const publisherFeedImages = (xml, feed) => {
   const entry = atom ? /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/dgi : /<item\b[^>]*>([\s\S]*?)<\/item\s*>/dgi;
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
-    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath, euromaidanPath, elPasoMattersPath].includes(articlePath) &&
+    if ([iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath, calMattersPath, euromaidanPath, elPasoMattersPath, uPoliticsPath].includes(articlePath) &&
         item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
       for (const [, value] of item.matchAll(/<link\b[^>]*>([^<]+)<\/link\s*>/gi)) {
@@ -1704,7 +1722,7 @@ const publisherFeedImages = (xml, feed) => {
       continue;
     }
     if (featuredImagePath) {
-      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath, euromaidanPath, elPasoMattersPath].includes(articlePath)) {
+      if ([nativeNewsPath, lawCrimePath, whoWhatWhyPath, mississippiTodayPath, calMattersPath, euromaidanPath, elPasoMattersPath, uPoliticsPath].includes(articlePath)) {
         const duplicate = images.has(article);
         images.set(article, "");
         if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
@@ -1716,6 +1734,14 @@ const publisherFeedImages = (xml, feed) => {
       const [start, end] = content.indices[1];
       const offset = match.indices[1][0];
       const image = publisherFeaturedImage(xml.slice(offset + start, offset + end), feed);
+      if (articlePath === uPoliticsPath) {
+        // The feed exceeds the read limit. Use only complete entries with the same lead in both fields.
+        if (!image || item.match(/<content:encoded\b/gi)?.length !== 1 || item.match(/<description\b/gi)?.length !== 1) continue;
+        const description = /<description\b[^>]*>(\s*)<\/description\s*>/di.exec(item);
+        if (!description) continue;
+        const [from, to] = description.indices[1];
+        if (publisherFeaturedImage(xml.slice(offset + from, offset + to), feed) !== image) continue;
+      }
       if (image) images.set(article, image);
       continue;
     }
@@ -2159,7 +2185,7 @@ const imageSource = async (data, options = {}) => {
         const second = await load({ ...feed, url: feed.url + "?paged=2" });
         return second?.get(article) || "";
       }
-      if (feed.articlePath === elPasoMattersPath && (!images?.size || images.has(article))) return "";
+      if ([elPasoMattersPath, uPoliticsPath].includes(feed.articlePath) && (!images?.size || images.has(article))) return "";
       if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
           feed.url === AP_TOP_STORIES_FEED) return "";
       break;
