@@ -20,6 +20,7 @@ const {
   GENERIC_COVERS,
   isGenericCover,
   publisherBudgetUrl,
+  apArticlePath,
   bbcArticlePath,
   bbcPhoto,
   nbcNewYorkPath,
@@ -297,6 +298,7 @@ const updatePostThumbnail = (newPostModel, data, thumbnail, { qualityCheckedAt, 
   const fields = {};
   if (qualityCheckedAt) {
     postKey.thumbnail = data.thumbnail === undefined ? { $exists: false } : data.thumbnail;
+    if (apArticlePath(data.url)) postKey.url = data.url;
     if (data.thumbnailMeasuredWidth > 320 && BBC_NEWS_PHOTO.test(data.thumbnail)) {
       postKey.url = data.url;
       postKey.thumbnailMeasuredWidth = data.thumbnailMeasuredWidth;
@@ -422,25 +424,36 @@ const saveOptionalThumbnail = async (newPostModel, post, thumbnail, subreddit, o
   }
 };
 
+const apFlipboardPhoto = value =>
+  /^https:\/\/ic-cdn\.flipboard\.com\/apnews\.com\/[a-f0-9]{40}\/_xlarge\.jpeg$/.test(value) ? value : "";
+
+const articleVariants = (origins, path) => origins.flatMap(origin => [origin + path, origin + path + "/"]);
+
+const photoSource = (url, bbcPath, tileArticlePath) => {
+  if (bbcPath) return {
+    urls: articleVariants(["https://www.bbc.com", "https://www.bbc.co.uk"], bbcPath),
+    photo: bbcPhoto, stage: "bbc_photo_query",
+  };
+  if (tileArticlePath) return {
+    urls: articleVariants(["https://www.nbcnewyork.com", "https://nbcnewyork.com"], tileArticlePath),
+    photo: nbcNewYorkPhoto, stage: "nbc_photo_query",
+  };
+  if (apArticlePath(url)) return { urls: [url], photo: apFlipboardPhoto, stage: "ap_photo_query" };
+};
+
 // Recheck a recently measured photo only when the exact story has one unambiguous image.
-const recentPublisherPhoto = async (newPostModel, { bbcPath, tileArticlePath, subreddit, post, bbcAsset, now, deadline }) => {
+const recentPublisherPhoto = async (newPostModel, { urls, photo }, { subreddit, post, bbcAsset, now, deadline }) => {
   const after = now().getTime() - IMAGE_BACKFILL_LOOKBACK_SECONDS * 1000;
   // After a failed BBC check, try the article unless another card has a newer measurement.
   const lastCheck = post.thumbnailQualityCheckedAt;
-  const measuredAfter = bbcPath && !bbcAsset && lastCheck > after ? lastCheck : new Date(after);
-  const path = bbcPath || tileArticlePath;
-  const origins = bbcPath
-    ? ["https://www.bbc.com", "https://www.bbc.co.uk"]
-    : ["https://www.nbcnewyork.com", "https://nbcnewyork.com"];
-  const urls = origins.flatMap(origin => [origin + path, origin + path + "/"]);
+  const measuredAfter = photo === bbcPhoto && !bbcAsset && lastCheck > after ? lastCheck : new Date(after);
   const rows = await newPostModel.find({
-    ...(tileArticlePath ? { sub: { $ne: subreddit } } : {}),
+    ...(photo !== bbcPhoto ? { sub: { $ne: subreddit } } : {}),
     url: { $in: urls }, created_utc: { $gt: Math.floor(after / 1000) },
     thumbnailQualityCheckedAt: { $gt: measuredAfter },
     thumbnailMeasuredWidth: { $gt: bbcAsset ? post.thumbnailMeasuredWidth : 320 },
   }, { thumbnail: 1 }, persistenceOptions({ lean: true }, deadline)).limit(3);
   if (rows.length === 3) return "";
-  const photo = bbcPath ? bbcPhoto : nbcNewYorkPhoto;
   const photos = new Set(rows.map(row => photo(row.thumbnail)).filter(Boolean));
   if (photos.size !== 1) return "";
   const [candidate] = photos;
@@ -503,13 +516,12 @@ const backfillMissingPostImages = async (
     });
     let cbcImage;
     let cachedPhoto;
-    if (tileArticlePath || bbcPath) {
+    const cacheSource = publisherRequestBudget && photoSource(articleUrl, bbcPath, tileArticlePath);
+    if (cacheSource) {
       try {
-        cachedPhoto = await recentPublisherPhoto(newPostModel, {
-          bbcPath, tileArticlePath, subreddit, post, bbcAsset, now, deadline,
-        });
+        cachedPhoto = await recentPublisherPhoto(newPostModel, cacheSource, { subreddit, post, bbcAsset, now, deadline });
       } catch (error) {
-        logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: bbcPath ? "bbc_photo_query" : "nbc_photo_query", ...errorFields(error, redactionValues) });
+        logStructured(logger, { eventType: "POST_IMAGE_BACKFILL_ERROR", subreddit, stage: cacheSource.stage, ...errorFields(error, redactionValues) });
       }
     }
     if (bbcAsset && !cachedPhoto) return;
