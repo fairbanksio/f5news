@@ -185,21 +185,27 @@ const missingThumbnailFilter = () => ({
 // Match the normal posts API window, including the change between four and eight hours.
 const feedCutoffAt = time => Math.floor(time / 1000) - (new Date(time).getUTCHours() >= 11 ? 4 : 8) * 3600;
 
-const expiringMissingCovers = async (newPostModel, cutoff, nextCutoff, onReadError) => {
-  if (nextCutoff <= cutoff) return [];
+const visibleCoverIds = async (newPostModel, subreddit, currentTime, cutoff, nextCutoff, onReadError) => {
+  const read = (after, sort) => newPostModel.find(
+    { sub: subreddit, upvoteCount: { $gt: 5 }, created_utc: { $gt: after } },
+    { _id: 1, created_utc: 1, thumbnail: 1 },
+    { lean: true, sort, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 }
+  );
   try {
-    // Rank before filtering missing covers so off-screen posts cannot take the extra turn.
-    const visible = await newPostModel.find(
-      { sub: "politics", upvoteCount: { $gt: 5 }, created_utc: { $gt: cutoff } },
-      { _id: 1, created_utc: 1, thumbnail: 1 },
-      { lean: true, sort: { upvoteCount: -1, created_utc: 1 }, limit: 20, maxTimeMS: 1000, timeoutMS: 1000 }
-    );
-    return visible.filter(post => post.created_utc <= nextCutoff && !hasUsableThumbnail(post.thumbnail))
-      .map(post => post._id);
+    // Rank before filtering by cover quality, just like the public feed.
+    const visible = await read(cutoff, { upvoteCount: -1, created_utc: 1 });
+    if (!visible.length) {
+      const fallback = await read(Math.floor(currentTime / 1000) - 72 * 3600, { created_utc: -1, upvoteCount: -1 });
+      return { fallbackIds: fallback.map(post => post._id) };
+    }
+    if (subreddit === "politics" && nextCutoff > cutoff) {
+      return { expiringIds: visible.filter(post => post.created_utc <= nextCutoff && !hasUsableThumbnail(post.thumbnail))
+        .map(post => post._id) };
+    }
   } catch (error) {
     onReadError(error);
-    return [];
   }
+  return {};
 };
 
 const findMissingThumbnailPosts = async (
@@ -214,17 +220,19 @@ const findMissingThumbnailPosts = async (
   if (singleScheduledFeed && isHourlyFeed(subreddit)) checkedBefore = Math.ceil(checkedBefore / 60_000) * 60_000;
   if (singleScheduledFeed && subreddit === "politics") checkedBefore += POLITICS_COOLDOWN_GRACE_MS;
   const qualityCooldown = { $or: [
-    { thumbnailQualityCheckedAt: { $exists: false } },
+    { thumbnailQualityCheckedAt: null },
     { thumbnailQualityCheckedAt: { $lt: new Date(checkedBefore) } },
   ] };
   const feedCutoff = feedCutoffAt(currentTime);
   let expiringIds = [];
-  if (publisherOnly && singleScheduledFeed && useWaitOrder && subreddit === "politics") {
+  let fallbackIds = [];
+  if (publisherOnly && singleScheduledFeed && useWaitOrder && !publisherTarget) {
     // Ignore differences of a few seconds within the same scheduled minute.
     // The same interval bounds eligibility and cooldown to one early try per visibility window.
     const minute = Math.floor(currentTime / 60_000);
     const nextCutoff = feedCutoffAt((minute + MISSING_COVER_RETRY_MINUTES) * 60_000);
-    expiringIds = await expiringMissingCovers(newPostModel, feedCutoff, nextCutoff, onReadError);
+    ({ expiringIds = [], fallbackIds = [] } =
+      await visibleCoverIds(newPostModel, subreddit, currentTime, feedCutoff, nextCutoff, onReadError));
     if (expiringIds.length) {
       const retryBefore = new Date((minute - MISSING_COVER_RETRY_MINUTES + 1) * 60_000);
       qualityCooldown.$or.push({
@@ -232,9 +240,10 @@ const findMissingThumbnailPosts = async (
       });
     }
   }
+  const recent = { created_utc: { $gt: createdAfter } };
   const filter = {
     sub: subreddit,
-    created_utc: { $gt: createdAfter },
+    ...(fallbackIds.length ? { _id: { $in: fallbackIds } } : recent),
     is_self: { $ne: true },
     is_video: { $ne: true },
     url: { $exists: true, $ne: "" },
@@ -264,6 +273,10 @@ const findMissingThumbnailPosts = async (
     } : {}),
   };
 
+  if (fallbackIds.length) {
+    // Give older visible cards one check. Never restart hourly retries for an old story.
+    filter.$and.push({ $or: [recent, { thumbnailQualityCheckedAt: null }] });
+  }
   if (useWaitOrder) {
     return newPostModel.aggregate([
       { $match: filter },
