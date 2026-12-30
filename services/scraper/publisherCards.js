@@ -266,7 +266,10 @@ const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   const compact = compactSlug(words);
   // Reuters can omit "on" in the URL. Require the full partner slug and headline.
   const omittedOn = full !== slug && full.replace("-on-", "-") === slug;
-  if ((omittedOn || (retryMissing && (full === slug || compact === slug))) && /^[ -~]+$/.test(text)) {
+  // Long Reuters URLs can drop two final words. Look up the complete partner slug and headline.
+  const missingTail = slug.length >= 70 && words.slice(-2).every(word => word.length >= 5) &&
+    compactSlug(words.slice(0, -2)) === slug;
+  if ((omittedOn || missingTail || (retryMissing && (full === slug || compact === slug))) && /^[ -~]+$/.test(text)) {
     // WordPress renders typographic double quotes as numeric entities.
     return wirePostCover(full, date, load, "slug=" + full, headline => headline.replace(/&#822[01];/g, '"') === text);
   }
