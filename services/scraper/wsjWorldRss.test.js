@@ -55,3 +55,31 @@ test("WSJ World RSS accepts only a single approved JPEG image", async () => {
     await assertMiss({ items: item(link(article), images) });
   }
 });
+
+const marketsFeed = "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain";
+const commodityArticle = "https://www.wsj.com/finance/commodities-futures/example-grain-prices-0123abcd";
+const investingArticle = "https://www.wsj.com/finance/investing/example-savings-rates-4567efab";
+const commodityItem = item(link(commodityArticle + "?mod=rss_markets_main"));
+const markets = rssFixture({ feed: marketsFeed, article: commodityArticle, items: commodityItem });
+
+test("WSJ Markets RSS caches exact finance article covers across posts", async () => {
+  const run = markets.setup({ items: commodityItem + item(link(investingArticle), media(otherImage)) });
+  assert.equal(await run.resolve(commodityArticle + "?mod=rss_markets_main"), image);
+  assert.equal(await run.resolve(investingArticle, { sub: "news" }), otherImage);
+  assert.equal(await run.resolve(commodityArticle, { sub: "worldnews" }), image);
+  assert.deepEqual(run.requests, [marketsFeed]);
+  assert.equal(run.charges, 1);
+});
+
+test("WSJ Markets RSS stops on an exact miss, ambiguous item, unsafe photo, or exhausted budget", async () => {
+  for (const items of [
+    item(link(commodityArticle.replace("grain", "corn"))),
+    commodityItem + item(link(commodityArticle), media(otherImage)),
+    item(link(commodityArticle), media(image.replace("images.wsj.net", "images.wsj.net.example"))),
+  ]) await markets.assertMiss({ items });
+
+  const denied = markets.setup({ budget: 0 });
+  assert.equal(await denied.resolve(), "");
+  assert.deepEqual(denied.requests, []);
+  assert.equal(denied.charges, 0);
+});
