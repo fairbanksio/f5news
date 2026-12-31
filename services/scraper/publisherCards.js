@@ -194,6 +194,12 @@ const updatedReutersCover = async (slug, date, title, words, load, retryMissing)
   const original = slug.split("-");
   const summary = title.length > 180 || /[^ -~]/.test(title);
   const shared = [...new Set(original.filter(word => word.length >= 5 && words.includes(word)))];
+  // A rewrite can retain only the subject. Check both original slug spellings in one lookup.
+  if (shared.length < 2 && !summary && original.length >= 8 && words.length >= 10 &&
+      original[0].length >= 4 && original[0] === words[0] && !original.includes("the")) {
+    const withArticle = original.toSpliced(-2, 0, "the").join("-");
+    return wirePostCover(slug, date, load, "slug=" + slug + "," + withArticle, headline => headline === title);
+  }
   if (original.length < 6 || shared.length < 2) return "";
   // A wire update can move the speaker from the end of the headline to the front.
   const speaker = !summary && /^(.+), says ([a-z]+(?: [a-z]+){0,3})$/i.exec(title);
@@ -239,13 +245,15 @@ const wirePostCover = async (slug, date, load, query, matchesHeadline, { allowTr
     json: true, parse: JSON.parse,
   });
   if (!Array.isArray(posts)) return "";
+  const exactSlugs = query.startsWith("slug=") ? query.slice(5).split(",") : null;
   const matches = posts.filter(post => {
     if (post?.status !== "publish" || post.type !== "post" || post.author !== WZUU_REUTERS_AUTHOR ||
         !/^(?:<p>By [^<]{1,150}<\/p>\s*)?<p>[^<]{0,150}\(Reuters\)/.test(post.content?.rendered) ||
         typeof post.date_gmt !== "string" || !post.date_gmt.startsWith(date + "T") ||
         typeof post.slug !== "string" || !/^[a-z0-9-]+$/.test(post.slug)) return false;
-    if (post.slug !== slug) {
-      if (query.startsWith("slug=")) return false;
+    if (exactSlugs) {
+      if (!exactSlugs.includes(post.slug)) return false;
+    } else if (post.slug !== slug) {
       const compact = compactSlug(post.slug.split("-"));
       // Reuters can omit an interior "from" in its original URL even after the headline changes.
       const omittedFrom = allowOmittedFrom && compact.replace("-from-", "-") === slug;
