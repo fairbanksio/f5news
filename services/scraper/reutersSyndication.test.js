@@ -640,6 +640,58 @@ test("Reuters keeps the compacted slug requirement for summaries and changed lea
   }
 });
 
+const noOverlapSlug = "peru-says-new-us-plan-would-hurt-rural-farmers";
+const noOverlapArticle = rewrittenArticle.replace(originalSlug, noOverlapSlug);
+const withTheSlug = noOverlapSlug.replace("-rural-farmers", "-the-rural-farmers");
+const noOverlapTitle = "Peru warns it is ready for a return to trade talks with Brazil";
+const noOverlapLookup = `https://wzuu.com/wp-json/wp/v2/posts?slug=${noOverlapSlug},${withTheSlug}&per_page=2`;
+const noOverlapPost = (slug = noOverlapSlug, changes = {}) => searchPost({
+  slug, link: `https://wzuu.com/2026/12/17/${slug}/`, title: { rendered: noOverlapTitle }, ...changes,
+});
+
+test("Reuters caches one WZUU lookup for either exact slug after a clean official miss", async () => {
+  for (const slug of [noOverlapSlug, withTheSlug]) {
+    const run = searchRun([noOverlapPost(slug)], { expectedPartner: noOverlapLookup });
+    assert.equal(await run.resolve(noOverlapArticle, noOverlapTitle), image);
+    assert.equal(await run.resolve(noOverlapArticle, noOverlapTitle), image);
+    assert.deepEqual(run.requests.map(request => request.url), [social, noOverlapLookup]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters rejects an inexact revised headline, unrelated permalink, or duplicate slug query result", async () => {
+  for (const posts of [
+    [noOverlapPost(withTheSlug, { title: { rendered: noOverlapTitle.replace("Brazil", "Chile") } })],
+    [noOverlapPost(noOverlapSlug.replace("hurt", "help"))],
+    [noOverlapPost(noOverlapSlug, { link: `https://wzuu.com/2026/12/17/${withTheSlug}/` })],
+    [noOverlapPost(noOverlapSlug, { date_gmt: "2026-12-19T03:06:58" })],
+    [noOverlapPost(), noOverlapPost(withTheSlug, { id: 67890 })],
+  ]) {
+    const run = searchRun(posts, { expectedPartner: noOverlapLookup });
+    assert.equal(await run.resolve(noOverlapArticle, noOverlapTitle), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, noOverlapLookup]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters skips the two-slug lookup without the qualifying headline, slug, or budget", async () => {
+  for (const [url, headline, options] of [
+    [noOverlapArticle, noOverlapTitle.replace("Peru", "Chile")],
+    [noOverlapArticle.replace("peru-", "us-"), noOverlapTitle.replace("Peru", "US")],
+    [noOverlapArticle, noOverlapTitle.replace("Brazil", "São Paulo")],
+    [noOverlapArticle, "Peru warns talks with Brazil could restart"],
+    [noOverlapArticle.replace(noOverlapSlug, withTheSlug), noOverlapTitle],
+    [noOverlapArticle.replace(noOverlapSlug, "peru-says-continental-tariffs-would-hurt-farmers"), noOverlapTitle],
+    [noOverlapArticle, noOverlapTitle, { feedStatus: 429 }],
+    [noOverlapArticle, noOverlapTitle, { budget: 1 }],
+  ]) {
+    const run = searchRun([noOverlapPost()], { expectedPartner: noOverlapLookup, ...options });
+    assert.equal(await run.resolve(url, headline), "");
+    assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 const usNewsArticle = `https://www.usnews.com/news/world/articles/2026-12-28/${retrySlug}`;
 const usNewsRequests = [{ url: retryUrl, method: "GET" }];
 const usNewsRun = (posts = [retryPost()], options = {}) => searchRun(posts, { expectedPartner: retryUrl, budget: 1, ...options });
