@@ -227,10 +227,13 @@ const updatedReutersCover = async (slug, date, title, words, load, retryMissing)
         isWireImage(post.meta?._thumbnail_url) && post.meta._thumbnail_url.includes("/" + stamp);
     }
     return summary ? wireWords(headline).join("-") === partnerSlug : headline === title;
-  }, truncated);
+  }, {
+    allowTruncation: truncated,
+    allowOmittedFrom: !summary && !changedLead && !reordered && !original.includes("from"),
+  });
 };
 
-const wirePostCover = async (slug, date, load, query, matchesHeadline, allowTruncation = false) => {
+const wirePostCover = async (slug, date, load, query, matchesHeadline, { allowTruncation, allowOmittedFrom } = {}) => {
   const posts = await load({
     url: "https://wzuu.com/wp-json/wp/v2/posts?" + query + "&per_page=2",
     json: true, parse: JSON.parse,
@@ -244,7 +247,9 @@ const wirePostCover = async (slug, date, load, query, matchesHeadline, allowTrun
     if (post.slug !== slug) {
       if (query.startsWith("slug=")) return false;
       const compact = compactSlug(post.slug.split("-"));
-      if (compact !== slug && !(allowTruncation && compact.replace(/-[a-z0-9]+$/, "") === slug)) return false;
+      // Reuters can omit an interior "from" in its original URL even after the headline changes.
+      const omittedFrom = allowOmittedFrom && compact.replace("-from-", "-") === slug;
+      if (compact !== slug && !omittedFrom && !(allowTruncation && compact.replace(/-[a-z0-9]+$/, "") === slug)) return false;
     }
     if (!matchesHeadline(wireTitle(post.title?.rendered), post.slug, post)) return false;
     const published = Date.parse(post.date_gmt + "Z");
