@@ -211,21 +211,30 @@ for (const { name, article, handle, shortHost, did, sub } of [
     test("Bloomberg graphics rejects weak, conflicting or duplicate card evidence before checking links", async () => {
       const conflicting = withTitle(graphicsTitle);
       conflicting.post.record.embed.external.title += " today";
-      for (const [feed, headline] of [
+      const duplicate = reusedTradeCard(graphicsTitle);
+      duplicate.post.record.embed.external.thumb.ref.$link = "bafyduplicate";
+      duplicate.post.embed.external.thumb = thumb.replace(cid, "bafyduplicate");
+      for (const [feed, headline, url = graphics] of [
         [[withTitle("Harbor harbor affects regional shipping")], graphicsRevision],
+        [[withTitle("Harbor port affects regional shipping")], graphicsRevision, graphics.replace("water", "port")],
         [[withTitle(graphicsTitle)], "Harbor harbor council debates fresh controls"],
         [[withTitle(graphicsTitle)], "Regional shipping council debates fresh controls"],
         [[conflicting], graphicsRevision],
-        [[withTitle(graphicsTitle), reusedTradeCard(graphicsTitle)], graphicsRevision],
+        [[withTitle(graphicsTitle), duplicate], graphicsRevision],
       ]) {
-        const run = setup({ feed, location: graphics });
-        assert.equal(await run.resolve(graphics, headline), "");
+        const run = setup({ feed, location: url });
+        assert.equal(await run.resolve(url, headline), "");
         assert.deepEqual(run.requests, [expected[0]]);
         assert.equal(run.articles, 0);
       }
     });
 
     test("Bloomberg graphics rejects redirects to another path or an unsupported query and honors the budget", async () => {
+      const unsupported = setup({ feed: [withTitle(graphicsTitle)], location: graphics });
+      assert.equal(await unsupported.resolve(graphics + "?edition=fixture", graphicsRevision), "");
+      assert.deepEqual(unsupported.requests, []);
+      assert.equal(unsupported.articles, 0);
+
       for (const [location, budget] of [
         [graphics.replace("2026", "2025"), 2],
         [graphics.replace("pollution/", "pollution-update/"), 2],
