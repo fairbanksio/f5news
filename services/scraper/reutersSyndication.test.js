@@ -324,6 +324,35 @@ test("Reuters search accepts an inserted connector in the partner slug", async (
   assert.equal(await run.resolve(rewrittenArticle, rewrittenTitle), image);
 });
 
+const fromPartnerSlug = "example-retailers-outline-major-financing-from-regional-banks-for-friday";
+const fromWireSlug = "example-retailers-outline-major-financing-regional-banks-friday";
+const fromArticle = rewrittenArticle.replace(originalSlug, fromWireSlug);
+const fromPost = (slug = fromPartnerSlug, changes = {}) => searchPost({
+  slug, link: `https://wzuu.com/2026/12/17/${slug}/`, ...changes,
+});
+
+test("Reuters finds an exact revised title when the compacted wire slug omits one interior from", async () => {
+  const run = searchRun([fromPost()]);
+  assert.equal(await run.resolve(fromArticle, rewrittenTitle), image);
+  assert.equal(await run.resolve(fromArticle, rewrittenTitle), image);
+  assert.deepEqual(run.requests.map(request => request.url), [social, searchUrl]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters rejects other slug omissions and inexact or duplicate revised titles", async () => {
+  for (const [url, posts] of [
+    [fromArticle.replace(fromWireSlug, fromPartnerSlug.replace("-for-", "-").replace("-outline-", "-")), [fromPost()]],
+    [fromArticle, [fromPost(fromPartnerSlug.replace("-banks-", "-banks-from-"))]],
+    [fromArticle, [fromPost(fromPartnerSlug, { title: { rendered: rewrittenTitle.replace("changes", "cuts") } })]],
+    [fromArticle, [fromPost(), fromPost(fromPartnerSlug, { id: 67890 })]],
+  ]) {
+    const run = searchRun(posts);
+    assert.equal(await run.resolve(url, rewrittenTitle), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, searchUrl]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 test("Reuters search skips rewrites without enough original slug evidence", async () => {
   for (const [url, headline] of [
     [rewrittenArticle.replace(originalSlug, "example-retailers-major-deal"), rewrittenTitle],
@@ -590,6 +619,23 @@ test("Reuters skips the changed-lead partner lookup if the official lookup fails
     const run = searchRun([changedLeadPost], { expectedPartner: changedLeadUrl, ...options });
     assert.equal(await run.resolve(changedLeadArticle, changedLeadTitle), "");
     assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters keeps the compacted slug requirement for summaries and changed leads", async () => {
+  for (const [headline, post] of [
+    [summary, fromPost(fromPartnerSlug, { title: { rendered: fromPartnerSlug.replaceAll("-", " ") } })],
+    ["Merchants say example retailers face budget delays, cite equipment failures", fromPost(fromPartnerSlug, {
+      title: { rendered: "Officials confirm example retailers face budget delays, blame equipment failures" },
+      meta: { _thumbnail_url: changedLeadImage },
+    })],
+  ]) {
+    const run = searchRun([post], { expectedPartner: termsUrl });
+    assert.equal(await run.resolve(fromArticle, headline), "");
+    const completeArticle = fromArticle.replace("-financing-", "-financing-from-");
+    assert.equal(await run.resolve(completeArticle, headline), post.meta._thumbnail_url);
+    assert.deepEqual(run.requests.map(request => request.url), [social, termsUrl]);
     assert.equal(run.articles, 0);
   }
 });
