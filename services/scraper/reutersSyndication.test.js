@@ -692,6 +692,52 @@ test("Reuters skips the two-slug lookup without the qualifying headline, slug, o
   }
 });
 
+const possessiveSlug = "rivertons-bus-agency-suspends-services-after-snow-storm";
+const possessiveArticle = rewrittenArticle.replace(originalSlug, possessiveSlug);
+const possessiveTitle = "Riverton halts local bus, shuttle and commuter rail services following blizzard.";
+const possessivePartnerTitle = "Riverton suspends bus agency&#8217;s local services until Monday after snow storm";
+const possessiveLink = slug => `https://wzuu.com/2026/12/17/${slug}/`;
+const possessiveLookup = `https://wzuu.com/wp-json/wp/v2/posts?slug=${possessiveSlug}&per_page=2`;
+const possessivePost = (changes = {}) => searchPost({
+  slug: possessiveSlug, link: possessiveLink(possessiveSlug), title: { rendered: possessivePartnerTitle },
+  meta: { _thumbnail_url: changedLeadImage }, ...changes,
+});
+
+test("Reuters caches one exact WZUU lookup for a possessive-subject rewrite after an official miss", async () => {
+  const run = searchRun([possessivePost()], { expectedPartner: possessiveLookup });
+  assert.equal(await run.resolve(possessiveArticle, possessiveTitle), changedLeadImage);
+  assert.equal(await run.resolve(possessiveArticle, possessiveTitle), changedLeadImage);
+  assert.deepEqual(run.requests.map(request => request.url), [social, possessiveLookup]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters rejects a possessive rewrite without exact permalink, timestamp, and corroborating headline", async () => {
+  const variant = possessiveSlug.replace("-after-", "-after-a-");
+  const invalid = [
+    { slug: variant, link: possessiveLink(variant) },
+    { link: possessiveLink(possessiveSlug).replace("/12/17/", "/12/18/") },
+    { meta: { _thumbnail_url: changedLeadImage.replace("T030658Z", "T030659Z") } },
+    { title: { rendered: possessivePartnerTitle.replace("Riverton suspends", "Fairview suspends shuttle and") } },
+    { title: { rendered: possessivePartnerTitle.replace("local", "regional") } },
+    { title: { rendered: possessivePartnerTitle.replace("after snow storm", "after snow storm today") } },
+  ].map(changes => [possessivePost(changes)]);
+  for (const posts of [...invalid, [possessivePost(), possessivePost({ id: 67890 })]]) {
+    const run = searchRun(posts, { expectedPartner: possessiveLookup });
+    assert.equal(await run.resolve(possessiveArticle, possessiveTitle), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, possessiveLookup]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("Reuters skips the possessive rewrite lookup after a failed official check or exhausted budget", async () => {
+  for (const options of [{ feedStatus: 403 }, { budget: 1 }]) {
+    const run = searchRun([possessivePost()], { expectedPartner: possessiveLookup, ...options });
+    assert.equal(await run.resolve(possessiveArticle, possessiveTitle), "");
+    assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 const usNewsArticle = `https://www.usnews.com/news/world/articles/2026-12-28/${retrySlug}`;
 const usNewsRequests = [{ url: retryUrl, method: "GET" }];
 const usNewsRun = (posts = [retryPost()], options = {}) => searchRun(posts, { expectedPartner: retryUrl, budget: 1, ...options });
