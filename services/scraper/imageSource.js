@@ -1396,6 +1396,7 @@ const newsdayWireSlug = (url, thumbnail) => isGenericCover(thumbnail, url) &&
   /^https:\/\/www\.newsday\.com\/news\/nation\/((?:[a-z0-9]+-){3,}[a-z0-9]+)-[a-z0-9]{6}\/?(?:[?#].*)?$/.exec(url)?.[1];
 
 const publisherBudgetUrl = (url, thumbnail) => {
+  if (publisherCards.isUsNewsWorld(url)) return "https://www.reuters.com";
   if (bbcArticlePath(url)) return "https://www.bbc.com";
   if (URL.parse(url)?.hostname === "wapo.st") return "https://www.washingtonpost.com";
   return canadianPressWorld(url) || newsdayWireSlug(url, thumbnail) ? "https://apnews.com" : whmiFoxUrl(url) || url;
