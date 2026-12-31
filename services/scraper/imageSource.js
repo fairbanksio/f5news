@@ -1492,10 +1492,10 @@ const scienceNewsPath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
-const wsjWorldPath = value => {
+const wsjPath = value => {
   const url = URL.parse(value);
   if (url?.origin !== "https://www.wsj.com" || url.username || url.password ||
-      !/^\/world\/(?:[a-z0-9-]+\/)*[a-z0-9-]+-[a-f0-9]{8}\/?$/.test(url.pathname)) return "";
+      !/^\/(?:world|finance)\/(?:[a-z0-9-]+\/)*[a-z0-9-]+-[a-f0-9]{8}\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -1536,7 +1536,7 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: "https://www.themoscowtimes.com/rss/news", articlePath: moscowTimesPath, useF5Agent: true },
   { url: "https://www.washingtontimes.com/rss/headlines/news/politics/", articlePath: washingtonTimesPath,
     subreddit: "politics", feedOnly: true, imageHost: "twt-thumbs.washtimes.com", enclosurePath: "/media/image/" },
-  { url: "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", articlePath: wsjWorldPath,
+  { url: "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", articlePath: wsjPath,
     imageHost: "images.wsj.net", feedOnly: true },
   { url: "https://www.sciencenews.org/feed", articlePath: scienceNewsPath, feedOnly: true,
     imageHost: "media.sciencenews.org", enclosurePath: "/wp-content/uploads/sites/2/" },
@@ -1722,7 +1722,7 @@ const publisherFeedImages = (xml, feed) => {
   for (const match of markup.matchAll(entry)) {
     const [, item] = match;
     if (strictItems && /<item\b/i.test(item)) return new Map();
-    if ((strictItems || [iltaSanomatId, scienceNewsPath, wsjWorldPath, washingtonTimesPath,
+    if ((strictItems || [iltaSanomatId, scienceNewsPath, wsjPath, washingtonTimesPath,
       calMattersPath, euromaidanPath, elPasoMattersPath, uPoliticsPath, ohioCapitalJournalPath].includes(articlePath)) &&
         item.match(/<link\b/gi)?.length !== 1) {
       // A second link can also make an otherwise valid item ambiguous.
@@ -1738,7 +1738,7 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
-    if (strictItems || [iltaSanomatId, skyNewsPath, scienceNewsPath, wsjWorldPath, washingtonTimesPath].includes(articlePath) ||
+    if (strictItems || [iltaSanomatId, skyNewsPath, scienceNewsPath, wsjPath, washingtonTimesPath].includes(articlePath) ||
         feed.url === AP_SPORTS_FEED ||
         imageHost === FRANCE24_IMAGE_HOST || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
@@ -1889,7 +1889,7 @@ const publisherFeedImages = (xml, feed) => {
       images.set(article, images.has(article) ? "" : image);
       continue;
     }
-    if (articlePath === peopleArticlePath || articlePath === wsjWorldPath) {
+    if (articlePath === peopleArticlePath || articlePath === wsjPath) {
       // Both feeds list one story photo without dimensions. The scheduled width check measures it.
       const tags = item.match(/<media:content\b[^>]*>/gi);
       if (tags?.length !== 1) continue;
@@ -1897,7 +1897,7 @@ const publisherFeedImages = (xml, feed) => {
       const image = URL.parse(url);
       if (medium !== "image" || type !== "image/jpeg" || image?.hostname !== imageHost ||
           !isPublisherUrl(url, { httpsOnly: true })) continue;
-      const photo = articlePath === wsjWorldPath ? /^https:\/\/images\.wsj\.net\/im-\d+$/.test(url) :
+      const photo = articlePath === wsjPath ? /^https:\/\/images\.wsj\.net\/im-\d+$/.test(url) :
         /^\/thmb\/.+\.jpe?g$/i.test(image.pathname);
       if (photo) images.set(article, image.href);
       continue;
@@ -2233,6 +2233,10 @@ const imageSource = async (data, options = {}) => {
       // Switch sources on a later completed check without adding a request on a miss.
       if ([skyNewsPath, iltaSanomatId, scienceNewsPath].includes(feed.articlePath) &&
           lastHour !== null && lastHour % 2 === 0) break;
+      if (feed.articlePath === wsjPath && article.startsWith("/finance/")) {
+        const markets = await load({ ...feed, url: "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain" });
+        return markets?.get(article) || "";
+      }
       if (feed.articlePath === politicoPath) {
         const url = "https://rss.politico.com/" + politicoSection(article, data.sub, lastHour) + ".xml";
         const section = await load({ ...feed, url });
