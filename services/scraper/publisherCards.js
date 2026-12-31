@@ -175,6 +175,11 @@ const wireTitle = value => typeof value === "string" ? value.normalize("NFC").re
 const isWireImage = image => typeof image === "string" &&
   /^https:\/\/storage\.googleapis\.com\/media\.mwcradio\.com\/mimesis\/\d{4}-\d{2}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{6}Z_\d+_LYNX[A-Z0-9]+_RTROPTP_\d+_[A-Z0-9_-]+\.JPG$/.test(image);
 
+const hasWireTimestamp = post => {
+  const image = post.meta?._thumbnail_url;
+  return isWireImage(image) && image.includes("/" + post.date_gmt.replaceAll(":", "") + "Z_");
+};
+
 const compactSlug = words => words.filter(word =>
   !["a", "an", "as", "at", "for", "in", "of", "the", "to"].includes(word)).join("-");
 
@@ -194,6 +199,17 @@ const updatedReutersCover = async (slug, date, title, words, load, retryMissing)
   const original = slug.split("-");
   const summary = title.length > 180 || /[^ -~]/.test(title);
   const shared = [...new Set(original.filter(word => word.length >= 5 && words.includes(word)))];
+  // Both headlines can drop a possessive from the original subject. Require the exact dated slug.
+  if (shared.length === 1 && !summary && original.length >= 8 && words.length >= 10 &&
+      words[0].length >= 4 && original[0] === words[0] + "s") {
+    return wirePostCover(slug, date, load, "slug=" + slug, (headline, _, post) => {
+      const terms = wireWords(headline.replace(/(?:&#8217;|')s\b/g, ""));
+      return terms[0] === words[0] && original.slice(1).every(word => terms.includes(word)) &&
+        terms.slice(-3).join("-") === original.slice(-3).join("-") &&
+        new Set(words.filter(word => word.length >= 2 && terms.includes(word))).size >= 4 &&
+        hasWireTimestamp(post);
+    });
+  }
   // A rewrite can retain only the subject. Check both original slug spellings in one lookup.
   if (shared.length < 2 && !summary && original.length >= 8 && words.length >= 10 &&
       original[0].length >= 4 && original[0] === words[0] && !original.includes("the")) {
@@ -227,10 +243,9 @@ const updatedReutersCover = async (slug, date, title, words, load, retryMissing)
     if (reordered) return headline.toLowerCase() === (speaker[2] + " says " + speaker[1]).toLowerCase();
     if (changedLead) {
       // The full dated permalink must match even when both wire headlines have changed.
-      const stamp = post.date_gmt.replaceAll(":", "") + "Z_";
       const terms = wireWords(headline);
       return wireClauseEndings(headline) === endings && shared.slice(0, 2).every(word => terms.includes(word)) &&
-        isWireImage(post.meta?._thumbnail_url) && post.meta._thumbnail_url.includes("/" + stamp);
+        hasWireTimestamp(post);
     }
     return summary ? wireWords(headline).join("-") === partnerSlug : headline === title;
   }, {
@@ -328,9 +343,7 @@ const usNewsWorldCover = (articleUrl, title, load) => {
   const words = wireWords(text);
   if (words.length < 6 || words.join("-") !== slug) return "";
   return wirePostCover(slug, date, load, "slug=" + slug, (headline, _, post) => {
-    const image = post.meta?._thumbnail_url;
-    return headline.toLowerCase() === text.toLowerCase() && isWireImage(image) &&
-      image.includes("/" + post.date_gmt.replaceAll(":", "") + "Z_");
+    return headline.toLowerCase() === text.toLowerCase() && hasWireTimestamp(post);
   });
 };
 
