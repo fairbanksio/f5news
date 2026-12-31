@@ -60,6 +60,15 @@ const alPoliticsPath = value => {
   return url.pathname;
 };
 
+const timesUSPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.thetimes.com" || url.username || url.password ||
+      (url.hash && !/^#Echobox=\d+$/.test(url.hash)) ||
+      [...url.searchParams.keys()].some(key => !key.startsWith("utm_")) ||
+      !/^\/us\/american-politics\/article\/[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]{9}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const timesOfIsraelPath = value => {
   const url = URL.parse(value);
   if (url?.origin !== "https://www.timesofisrael.com" || url.username || url.password ||
@@ -127,6 +136,12 @@ const authorFeed = (handle, did, parseImage) => ({
 });
 
 const alPolitics = authorFeed("al.com", "did:plc:efaygq5wmdltls3erhg57gyp", alImageCard);
+const timesUS = authorFeed("thetimes.com", "did:plc:klknudxgybzgrr4nkyjm2owg", (post, did) =>
+  singleImageCard(post, did, (uri, label) => {
+    const display = uri.slice("https://".length);
+    return label === uri || label === display ||
+      (label.startsWith("www.thetimes.com/us/") && label.endsWith("...") && display.startsWith(label.slice(0, -3)));
+  }));
 const timesOfIsrael = authorFeed("timesofisrael.com", "did:plc:pcqzb7h2f5f3hyxvjuphjvdm", timesOfIsraelCard);
 const washingtonPost = authorFeed("washingtonpost.com", "did:plc:k5nskatzhyxersjilvtnz4lh");
 const financialTimes = authorFeed("financialtimes.com", "did:plc:5u54z2qgkq43dh2nzwzdbbhb");
@@ -294,6 +309,11 @@ const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   // Reuters omits some connecting words and truncates long slugs. Require the complete partner headline.
   const full = words.join("-");
   const compact = compactSlug(words);
+  // Some long URLs omit the attribution, and a shared title can end in a stray separator.
+  if (slug.length >= 70 && full === slug + "-sources-say" && /, sources say(?: -)?$/.test(text)) {
+    return wirePostCover(full, date, load, "slug=" + full, (headline, _, post) =>
+      headline === text.replace(/ -$/, "") && hasWireTimestamp(post));
+  }
   // Reuters can omit "on" in the URL. Require the full partner slug and headline.
   const omittedOn = full !== slug && full.replace("-on-", "-") === slug;
   // Long Reuters URLs can drop two final words. Look up the complete partner slug and headline.
@@ -349,6 +369,15 @@ const usNewsWorldCover = (articleUrl, title, load) => {
 
 const findCover = async (articleUrl, title, load, canCheckRedirects = () => true, retryMissing = false) => {
   if (isUsNewsWorld(articleUrl)) return usNewsWorldCover(articleUrl, title, load);
+
+  const timesPath = timesUSPath(articleUrl);
+  if (timesPath) {
+    const cards = await load(timesUS);
+    const matches = cards?.filter(card => timesUSPath(card.uri) === timesPath);
+    if (matches?.length !== 1) return "";
+    const photo = matches[0].fullsize;
+    return cards.some(card => card !== matches[0] && card.fullsize === photo) ? "" : photo;
+  }
 
   if (/^https?:\/\/(?:www\.)?timesofisrael\.com\//i.test(articleUrl)) {
     // Unsupported pages and misses must not fall through to the blocked article host.

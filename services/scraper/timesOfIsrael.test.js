@@ -9,14 +9,14 @@ const article = "https://www.timesofisrael.com/example-council-reopens-local-par
 const otherArticle = "https://www.timesofisrael.com/example-board-plants-trees/";
 const cid = "bafkreifixture";
 const otherCid = "bafkreiother";
-const imageUrl = value => `https://cdn.bsky.app/img/feed_fullsize/plain/${did}/${value}`;
+const imageUrl = (value, authorDid = did) => `https://cdn.bsky.app/img/feed_fullsize/plain/${authorDid}/${value}`;
 
-function card({ uri = article, visible = "", imageCid = cid, key = "fixture" } = {}) {
+function card({ uri = article, visible = "", imageCid = cid, key = "fixture", account = { did, handle } } = {}) {
   const lead = "🌳 Café hosts a neighborhood meeting.\n\n";
   const link = visible || uri;
   return { post: {
-    uri: `at://${did}/app.bsky.feed.post/${key}`,
-    author: { did, handle },
+    uri: `at://${account.did}/app.bsky.feed.post/${key}`,
+    author: { ...account },
     record: {
       $type: "app.bsky.feed.post",
       text: lead + link,
@@ -28,11 +28,11 @@ function card({ uri = article, visible = "", imageCid = cid, key = "fixture" } =
         image: { $type: "blob", ref: { $link: imageCid }, mimeType: "image/jpeg", size: 12345 },
       }] },
     },
-    embed: { $type: "app.bsky.embed.images#view", images: [{ fullsize: imageUrl(imageCid) }] },
+    embed: { $type: "app.bsky.embed.images#view", images: [{ fullsize: imageUrl(imageCid, account.did) }] },
   } };
 }
 
-function setup({ entries = [card()], status = 200 } = {}) {
+function setup({ entries = [card()], status = 200, feedUrl = feed, articleUrl = article } = {}) {
   const requests = [];
   let charges = 0;
   let articles = 0;
@@ -48,7 +48,7 @@ function setup({ entries = [card()], status = 200 } = {}) {
     resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
     fetchImpl: async (url, request) => {
       requests.push(url);
-      assert.equal(url, feed);
+      assert.equal(url, feedUrl);
       assert.equal(request.method || "GET", "GET");
       assert.equal(request.redirect, "manual");
       return new Response(JSON.stringify({ feed: entries }), { status, headers: { "content-type": "application/json" } });
@@ -59,7 +59,7 @@ function setup({ entries = [card()], status = 200 } = {}) {
     requests,
     get charges() { return charges; },
     get articles() { return articles; },
-    resolve: (url = article, sub = "news") => imageSource({ url, sub, title: "Example Cover Fixture" }, options),
+    resolve: (url = articleUrl, sub = "news") => imageSource({ url, sub, title: "Example Cover Fixture" }, options),
   };
 }
 
@@ -120,4 +120,36 @@ test("Times of Israel skips lookups for unsupported liveblog URLs", async () => 
 
 test("Times of Israel stops after a restricted official feed", async () => {
   await expectMiss({ status: 429 });
+});
+
+const timesAccount = { did: "did:plc:klknudxgybzgrr4nkyjm2owg", handle: "thetimes.com" };
+const timesFeed = feed.replace(handle, timesAccount.handle);
+const timesArticle = "https://www.thetimes.com/us/american-politics/article/committee-reopens-community-forum-abc123def";
+const timesOtherArticle = "https://www.thetimes.com/us/american-politics/article/officials-publish-meeting-agenda-def456ghi";
+const timesTracking = "?utm_term=Autofeed&utm_medium=Social&utm_source=Bluesky#Echobox=1798743195";
+const timesCard = (overrides = {}) => card({
+  account: timesAccount, uri: timesArticle + timesTracking, visible: "www.thetimes.com/us/america...", ...overrides,
+});
+const timesRun = entries => setup({ entries, articleUrl: timesArticle, feedUrl: timesFeed });
+
+test("The Times uses the exact tracked article facet and reuses one feed lookup", async () => {
+  const run = timesRun([timesCard(), timesCard({ uri: timesOtherArticle + timesTracking, imageCid: otherCid, key: "other" })]);
+  assert.equal(await run.resolve(), imageUrl(cid, timesAccount.did));
+  assert.equal(await run.resolve(timesOtherArticle, "politics"), imageUrl(otherCid, timesAccount.did));
+  assert.equal(await run.resolve(timesArticle.replace("community", "regional")), "");
+  assert.deepEqual(run.requests, [timesFeed]);
+  assert.equal(run.charges, 1);
+  assert.equal(run.articles, 0);
+});
+
+test("The Times rejects ambiguous exact matches and a cover shared with another story", async () => {
+  for (const second of [
+    timesCard({ imageCid: otherCid, key: "conflict" }),
+    timesCard({ uri: timesOtherArticle + timesTracking, key: "shared" }),
+  ]) {
+    const run = timesRun([timesCard(), second]);
+    assert.equal(await run.resolve(), "");
+    assert.deepEqual(run.requests, [timesFeed]);
+    assert.equal(run.articles, 0);
+  }
 });
