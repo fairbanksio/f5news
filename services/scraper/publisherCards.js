@@ -300,7 +300,28 @@ const syndicatedReutersCover = async (path, title, load, retryMissing) => {
   return story?.title === text ? story.image : "";
 };
 
+const isUsNewsWorld = value => {
+  const url = URL.parse(value);
+  return url?.hostname === "www.usnews.com" && url.pathname.startsWith("/news/world/articles/");
+};
+
+// Use the syndicator's photo only for a complete, dated Reuters headline match.
+const usNewsWorldCover = (articleUrl, title, load) => {
+  const [, date, slug] = /^https:\/\/www\.usnews\.com\/news\/world\/articles\/(\d{4}-\d{2}-\d{2})\/([a-z0-9-]{40,})\/?$/.exec(articleUrl) || [];
+  const text = wireTitle(title);
+  if (!slug || text.length > 300 || !/^[ -~]+$/.test(text)) return "";
+  const words = wireWords(text);
+  if (words.length < 6 || words.join("-") !== slug) return "";
+  return wirePostCover(slug, date, load, "slug=" + slug, (headline, _, post) => {
+    const image = post.meta?._thumbnail_url;
+    return headline.toLowerCase() === text.toLowerCase() && isWireImage(image) &&
+      image.includes("/" + post.date_gmt.replaceAll(":", "") + "Z_");
+  });
+};
+
 const findCover = async (articleUrl, title, load, canCheckRedirects = () => true, retryMissing = false) => {
+  if (isUsNewsWorld(articleUrl)) return usNewsWorldCover(articleUrl, title, load);
+
   if (/^https?:\/\/(?:www\.)?timesofisrael\.com\//i.test(articleUrl)) {
     // Unsupported pages and misses must not fall through to the blocked article host.
     const israelPath = timesOfIsraelPath(articleUrl);
@@ -406,4 +427,4 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
 const apCover = (article, title, load, articlePath) =>
   shortLinkCover(article, title, load, { articlePath, feed: associatedPress, shortLink: bitly });
 
-module.exports = { findCover, apCover };
+module.exports = { findCover, apCover, isUsNewsWorld };

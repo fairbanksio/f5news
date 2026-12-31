@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { imageSource } = require("./imageSource");
+const { imageSource, publisherBudgetUrl } = require("./imageSource");
 
 const title = "Example council's officials review public funding after annual community vote";
 const slug = "example-councils-officials-review-public-funding-after-annual-community-vote";
@@ -590,6 +590,63 @@ test("Reuters skips the changed-lead partner lookup if the official lookup fails
     const run = searchRun([changedLeadPost], { expectedPartner: changedLeadUrl, ...options });
     assert.equal(await run.resolve(changedLeadArticle, changedLeadTitle), "");
     assert.deepEqual(run.requests, [expected[0]]);
+    assert.equal(run.articles, 0);
+  }
+});
+
+const usNewsArticle = `https://www.usnews.com/news/world/articles/2026-12-28/${retrySlug}`;
+const usNewsRequests = [{ url: retryUrl, method: "GET" }];
+const usNewsRun = (posts = [retryPost()], options = {}) => searchRun(posts, { expectedPartner: retryUrl, budget: 1, ...options });
+
+test("U.S. News caches one exact WZUU lookup and shares the Reuters publisher budget", async () => {
+  const run = usNewsRun();
+  assert.equal(publisherBudgetUrl(usNewsArticle), "https://www.reuters.com");
+  assert.equal(await run.resolve(usNewsArticle, retryTitle.toUpperCase(), { sub: "worldnews" }), retryImage);
+  assert.equal(await run.resolve(usNewsArticle, retryTitle), retryImage);
+  assert.deepEqual(run.requests, usNewsRequests);
+  assert.equal(run.articles, 0);
+});
+
+test("U.S. News rejects incomplete or malformed story identity before requesting WZUU", async () => {
+  for (const [url, headline] of [
+    [usNewsArticle.replace("2026-12-28", "bad-date"), retryTitle],
+    [usNewsArticle + "%2Fextra", retryTitle],
+    [usNewsArticle.replace(retrySlug, "town-board-votes-on-new-road"), "Town board votes on new road"],
+    [usNewsArticle, "Council approved library funding"],
+    [usNewsArticle.replace("approved-", ""), retryTitle],
+  ]) {
+    const run = usNewsRun();
+    assert.equal(await run.resolve(url, headline), "");
+    assert.deepEqual(run.requests, []);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("U.S. News requires one exact credited wire post and its timestamped image", async () => {
+  const invalid = [
+    { slug: retrySlug + "-updated" },
+    { title: { rendered: retryTitle.replace("approved", "rejected") } },
+    { title: { rendered: retryTitle.replace(",", "") } },
+    { author: 123 },
+    { content: { rendered: "<p>WASHINGTON, Dec 28 - Details.</p>" } },
+    { date_gmt: "2026-12-29T16:48:18" },
+    { link: retryPartner.replace("/12/28/", "/12/29/") },
+    { meta: { _thumbnail_url: retryImage.replace("T164818Z", "T164819Z") } },
+  ].map(changes => [retryPost(changes)]);
+  for (const posts of [[], ...invalid, [retryPost(), retryPost({ id: 67890 })]]) {
+    const run = usNewsRun(posts);
+    assert.equal(await run.resolve(usNewsArticle, retryTitle), "");
+    assert.deepEqual(run.requests, usNewsRequests);
+    assert.equal(run.articles, 0);
+  }
+});
+
+test("U.S. News stops on exhausted budget or a failed WZUU lookup", async () => {
+  for (const options of [{ budget: 0 }, { status: 403 }, { status: 429 }, { status: 302, location: retryUrl }, { body: "invalid" }]) {
+    const run = usNewsRun(undefined, options);
+    assert.equal(await run.resolve(usNewsArticle, retryTitle), "");
+    assert.equal(await run.resolve(usNewsArticle, retryTitle), "");
+    assert.deepEqual(run.requests, options.budget === 0 ? [] : usNewsRequests);
     assert.equal(run.articles, 0);
   }
 });
