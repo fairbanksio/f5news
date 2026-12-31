@@ -126,8 +126,10 @@ const PostThumbnail = ({ post, height }) => {
   const [portraitSource, setPortraitSource] = useState(null);
   const [squareSource, setSquareSource] = useState(null);
   const source = sources[sourceIndex];
-  const isTimesPhoto = source.startsWith('https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:pcqzb7h2f5f3hyxvjuphjvdm/');
-  const cropTimesPhoto = isTimesPhoto && source === portraitSource;
+  const isTimesOfIsraelPhoto = source.startsWith('https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:pcqzb7h2f5f3hyxvjuphjvdm/');
+  const isTimesPhoto = source.startsWith('https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:klknudxgybzgrr4nkyjm2owg/');
+  const cropSocialPhoto = source === portraitSource && (isTimesOfIsraelPhoto || isTimesPhoto);
+  const portraitPosition = isTimesOfIsraelPhoto ? 'center 61%' : isTimesPhoto ? 'center 22%' : 'center 12.5%';
   const isPublisherFallback = source === publisherFallback?.src;
   const isLogo = isPublisherFallback && publisherFallback.isLogo !== false;
   const minArticleWidth = source === candidate ? 321 : publisherFallback?.minArticleWidth ?? 128;
@@ -140,11 +142,11 @@ const PostThumbnail = ({ post, height }) => {
       w='100%'
       h={height}
       objectFit={isLogo || source === squareSource ? 'contain' : 'cover'}
-      objectPosition={cropTimesPhoto ? 'center 61%' : source === portraitSource ? 'center 12.5%' : 'center'}
-      // Keep the photo between the printed headline and byline visible on narrow cards too.
-      minW={cropTimesPhoto ? `calc(${height} * 1.85)` : undefined}
-      left={cropTimesPhoto ? '50%' : undefined}
-      transform={cropTimesPhoto ? 'translateX(-50%)' : undefined}
+      objectPosition={source === portraitSource ? portraitPosition : 'center'}
+      // Keep the photo and its crop centered on narrow cards.
+      minW={cropSocialPhoto ? `calc(${height} * ${isTimesPhoto ? 1.65 : 1.85})` : undefined}
+      left={cropSocialPhoto ? '50%' : undefined}
+      transform={cropSocialPhoto ? 'translateX(-50%)' : undefined}
       bg={isLogo ? '#fff' : undefined}
       p={isLogo ? 6 : 0}
       position='relative'
@@ -158,7 +160,8 @@ const PostThumbnail = ({ post, height }) => {
                    /-mediumSquareAt3X(?:-v\d+)?\.jpg$/.test(new URL(source).pathname)) {
           // A wide center crop cuts faces out of the Times' square RSS photos.
           setSquareSource(source);
-        } else if ((isTimesPhoto && naturalWidth * 5 === naturalHeight * 4) ||
+        } else if ((isTimesOfIsraelPhoto && naturalWidth * 5 === naturalHeight * 4) ||
+                   (isTimesPhoto && Math.abs(naturalWidth * 5 - naturalHeight * 4) <= 5) ||
                    (naturalHeight > naturalWidth && source.startsWith('https://static.politico.com/'))) {
           setPortraitSource(source);
         }
