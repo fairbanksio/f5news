@@ -400,8 +400,10 @@ const declaredImageWidth = (value) => {
   return Number.isSafeInteger(width) && width > 0 ? width : null;
 };
 
+const cbcWorldId = value => /^https:\/\/www\.cbc\.ca\/news\/world\/[a-z0-9-]+-(\d+\.\d+)$/.exec(value)?.[1];
+
 // Match the article's own lead photo to the same asset in its social metadata.
-const cbcLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
+const cbcLeadImage = (metadata, articleUrl, pageUrl, ogImages, renamed) => {
   const article = URL.parse(articleUrl);
   if (!article || !["www.cbc.ca", "cbc.ca"].includes(article.hostname) ||
       !isPublisherUrl(articleUrl, { httpsOnly: true }) ||
@@ -411,10 +413,10 @@ const cbcLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
     return url && ["www.cbc.ca", "cbc.ca"].includes(url.hostname) &&
       isPublisherUrl(value, { httpsOnly: true }) && url.pathname.replace(/\/$/, "") === article.pathname.replace(/\/$/, "");
   };
-  if (!sameStory(pageUrl)) return "";
+  if (!renamed && !sameStory(pageUrl)) return "";
   const canonical = [...metadata.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
     .filter(link => link.rel === "canonical");
-  if (canonical.length !== 1 || !sameStory(canonical[0].href)) return "";
+  if (canonical.length !== 1 || (renamed ? canonical[0].href !== pageUrl : !sameStory(canonical[0].href))) return "";
   const leads = [...metadata.matchAll(/<img\b[^>]*>/gi)].map(([tag]) => parseAttributes(tag))
     .filter(img => img["data-cy"] === "leadmedia-story-img");
   const src = leads[0]?.src;
@@ -456,7 +458,7 @@ const gleanerLeadImage = (metadata, articleUrl, pageUrl, ogImages) => {
   return best;
 };
 
-const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, articleUrl } = {}) => {
+const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, articleUrl, renamedCbc } = {}) => {
   if (typeof html !== "string") return "";
   const boundedHtml = Buffer.from(html).subarray(0, DEFAULT_MAX_BYTES).toString("utf8");
   const metadata = boundedHtml.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
@@ -487,11 +489,12 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
     if (lead) return lead;
   }
   if (publisherOnly && onCbcImage) {
-    const lead = cbcLeadImage(metadata, articleUrl, pageUrl, ogImages);
+    const lead = cbcLeadImage(metadata, articleUrl, pageUrl, ogImages, renamedCbc);
     if (lead) {
       onCbcImage(lead, "cbc_article");
       return lead;
     }
+    if (renamedCbc) return "";
   }
   const allowedUrl = (url) => url && (!publisherOnly || (isPublisherUrl(url) && !isGenericCover(url)));
   const candidates = [...ogImages, ...twitterImages, ...links, ...articleSchemaImages(boundedHtml)];
@@ -702,6 +705,8 @@ const fetchArticleImage = async (url, options = {}) => {
   const resolveHostname = options.resolveHostname || dns.lookup;
   const agent = makeSafeAgent(resolveHostname, { cnnArticle: true });
   let nextUrl = normalizeHuffPostArticleUrl(url);
+  const worldId = options.publisherOnly && options.onCbcImage && cbcWorldId(url);
+  let renamedCbc = false;
   let redirectCount = 0;
   let transientRetryCount = 0;
 
@@ -781,6 +786,10 @@ const fetchArticleImage = async (url, options = {}) => {
           return "";
         }
         nextUrl = new URL(location, nextUrl).toString();
+        if (worldId) {
+          if (redirectCount || ![301, 308].includes(response.status) || cbcWorldId(nextUrl) !== worldId) return "";
+          renamedCbc = true;
+        }
         redirectCount += 1;
         continue;
       }
@@ -868,7 +877,7 @@ const fetchArticleImage = async (url, options = {}) => {
         return "";
       }
 
-      const image = extractMetaImage(html, nextUrl, { ...options, articleUrl: url });
+      const image = extractMetaImage(html, nextUrl, { ...options, articleUrl: url, renamedCbc });
       if (!image) {
         reportArticleImageFailure(options, {
           url: nextUrl,
@@ -2251,11 +2260,12 @@ const imageSource = async (data, options = {}) => {
     }
     const path = sfgate.articlePath(articleUrl);
     if (path) return sfgate.findCover(path, load);
-    const canCheckRedirects = url => {
-      if (!options.remainingPublisherRequests || options.remainingPublisherRequests() >= 2) return true;
+    const hasCachedFeed = url => {
       const cache = publisherFeedCaches.get(normalizeFetch(options.fetchImpl || fetch));
       return cache?.get(url)?.expiresAt > Date.now();
     };
+    const canCheckRedirects = url => !options.remainingPublisherRequests ||
+      options.remainingPublisherRequests() >= 2 || hasCachedFeed(url);
     const lastHour = data.thumbnailQualityCheckedAt ? new Date(data.thumbnailQualityCheckedAt).getUTCHours() : null;
     const retryMissing = lastHour !== null && lastHour % 2 === 0 && !hasUsableThumbnail(data.thumbnail);
     const card = await publisherCards.findCover(articleUrl, data.title, load, canCheckRedirects, retryMissing);
@@ -2264,6 +2274,11 @@ const imageSource = async (data, options = {}) => {
       if (feed.subreddit && feed.subreddit !== data.sub) continue;
       const article = feed.articlePath(articleUrl);
       if (!article) continue;
+      // Don't spend a redirect slot refreshing expired RSS for an unchecked CBC preview.
+      if (data.sub === "worldnews" && cbcWorldId(articleUrl) && !data.thumbnailQualityCheckedAt &&
+          imageUrlWidth(data.thumbnail) === 140 && data.thumbnailPreviewSince instanceof Date &&
+          Date.now() - data.thumbnailPreviewSince.getTime() >= SCHEDULED_PUBLISHER_FEED_TTL_MS &&
+          options.remainingPublisherRequests?.() >= 2 && !hasCachedFeed(feed.url)) break;
       // Switch sources on a later completed check without adding a request on a miss.
       if ([skyNewsPath, iltaSanomatId, scienceNewsPath].includes(feed.articlePath) &&
           lastHour !== null && lastHour % 2 === 0) break;
