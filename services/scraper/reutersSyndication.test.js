@@ -738,6 +738,40 @@ test("Reuters skips the possessive rewrite lookup after a failed official check 
   }
 });
 
+const sourcesSlug = "example-council-publishes-revised-neighborhood-lending-library-safety-guidelines";
+const sourcesArticle = rewrittenArticle.replace(originalSlug, sourcesSlug);
+const sourcesTitle = "Example council publishes revised neighborhood lending library safety guidelines, sources say";
+const sourcesPartnerSlug = sourcesSlug + "-sources-say";
+const sourcesLink = slug => `https://wzuu.com/2026/12/17/${slug}/`;
+const sourcesLookup = `https://wzuu.com/wp-json/wp/v2/posts?slug=${sourcesPartnerSlug}&per_page=2`;
+const sourcesPost = (changes = {}) => searchPost({
+  slug: sourcesPartnerSlug, link: sourcesLink(sourcesPartnerSlug), title: { rendered: sourcesTitle },
+  meta: { _thumbnail_url: changedLeadImage }, ...changes,
+});
+
+test("Reuters caches one exact WZUU lookup for a long slug missing the sources say attribution", async () => {
+  const run = searchRun([sourcesPost()], { expectedPartner: sourcesLookup });
+  assert.equal(await run.resolve(sourcesArticle, sourcesTitle), changedLeadImage);
+  assert.equal(await run.resolve(sourcesArticle, sourcesTitle + " -"), changedLeadImage);
+  assert.deepEqual(run.requests.map(request => request.url), [social, sourcesLookup]);
+  assert.equal(run.articles, 0);
+});
+
+test("Reuters rejects attribution matches with an altered headline, dated slug, image timestamp, or duplicate", async () => {
+  const invalid = [
+    { title: { rendered: sourcesTitle.replace("sources", "officials") } },
+    { slug: sourcesSlug, link: sourcesLink(sourcesSlug) },
+    { link: sourcesLink(sourcesPartnerSlug).replace("/12/17/", "/12/18/") },
+    { meta: { _thumbnail_url: changedLeadImage.replace("T030658Z", "T030659Z") } },
+  ].map(changes => [sourcesPost(changes)]);
+  for (const posts of [...invalid, [sourcesPost(), sourcesPost({ id: 67890 })]]) {
+    const run = searchRun(posts, { expectedPartner: sourcesLookup });
+    assert.equal(await run.resolve(sourcesArticle, sourcesTitle + " -"), "");
+    assert.deepEqual(run.requests.map(request => request.url), [social, sourcesLookup]);
+    assert.equal(run.articles, 0);
+  }
+});
+
 const usNewsArticle = `https://www.usnews.com/news/world/articles/2026-12-28/${retrySlug}`;
 const usNewsRequests = [{ url: retryUrl, method: "GET" }];
 const usNewsRun = (posts = [retryPost()], options = {}) => searchRun(posts, { expectedPartner: retryUrl, budget: 1, ...options });

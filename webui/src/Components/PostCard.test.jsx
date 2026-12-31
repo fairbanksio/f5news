@@ -365,6 +365,41 @@ describe('Times of Israel cover framing', () => {
   });
 });
 
+describe('The Times cover framing', () => {
+  const photo = 'https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:klknudxgybzgrr4nkyjm2owg/bexample';
+
+  test.each([[433, 541], [486, 607]])('frames the photo above its printed headline at %i by %i', (width, height) => {
+    render(<PostCard post={{ ...post, thumbnail: photo }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', photo);
+    const style = window.getComputedStyle(image);
+    expect(style.objectPosition).toMatch(/ 22%$/);
+    expect(style.minWidth).toMatch(/1\.65|277\.2px|346\.5px/);
+    expect(style.transform).toBe('translateX(-50%)');
+
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', placeholderSrc);
+    expect(window.getComputedStyle(image).objectPosition).not.toMatch(/ 22%$/);
+    expect(window.getComputedStyle(image).transform).not.toBe('translateX(-50%)');
+  });
+
+  test.each([
+    [photo.replace('feed_fullsize', 'feed_thumbnail'), 433, 541],
+    [photo.replace('klknudxgybzgrr4nkyjm2owg/', 'klknudxgybzgrr4nkyjm2owg-other/'), 433, 541],
+    [photo, 433, 550],
+  ])('leaves other images at their default crop for %s at %i by %i', (thumbnail, width, height) => {
+    render(<PostCard post={{ ...post, thumbnail }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+    const style = window.getComputedStyle(image);
+    expect(['', 'center', 'center center', '50% 50%']).toContain(style.objectPosition);
+    expect(style.transform).not.toBe('translateX(-50%)');
+  });
+});
+
 describe('New York Times cover framing', () => {
   const nytimesPost = { ...post, domain: 'nytimes.com', url: 'https://www.nytimes.com/2026/12/30/opinion/example.html' };
   const photo = 'https://static01.nyt.com/images/2026/12/30/multimedia/example/example-mediumSquareAt3X.jpg';
