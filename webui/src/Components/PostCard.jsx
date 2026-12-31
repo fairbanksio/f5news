@@ -124,6 +124,7 @@ const PostThumbnail = ({ post, height }) => {
   const sources = [...new Set([candidate, articleSource, publisherFallback?.src, placeholderSrc].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
   const [portraitSource, setPortraitSource] = useState(null);
+  const [squareSource, setSquareSource] = useState(null);
   const source = sources[sourceIndex];
   const isTimesPhoto = source.startsWith('https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:pcqzb7h2f5f3hyxvjuphjvdm/');
   const cropTimesPhoto = isTimesPhoto && source === portraitSource;
@@ -138,7 +139,7 @@ const PostThumbnail = ({ post, height }) => {
       alt={isPublisherFallback ? publisherFallback.label : undefined}
       w='100%'
       h={height}
-      objectFit={isLogo ? 'contain' : 'cover'}
+      objectFit={isLogo || source === squareSource ? 'contain' : 'cover'}
       objectPosition={cropTimesPhoto ? 'center 61%' : source === portraitSource ? 'center 12.5%' : 'center'}
       // Keep the photo between the printed headline and byline visible on narrow cards too.
       minW={cropTimesPhoto ? `calc(${height} * 1.85)` : undefined}
@@ -152,6 +153,11 @@ const PostThumbnail = ({ post, height }) => {
         const { naturalWidth, naturalHeight } = event.currentTarget;
         if (naturalWidth < minArticleWidth || naturalHeight < 64) {
           advanceSource();
+        } else if (Math.abs(naturalWidth - naturalHeight) <= 2 &&
+                   source.startsWith('https://static01.nyt.com/images/') &&
+                   /-mediumSquareAt3X(?:-v\d+)?\.jpg$/.test(new URL(source).pathname)) {
+          // A wide center crop cuts faces out of the Times' square RSS photos.
+          setSquareSource(source);
         } else if ((isTimesPhoto && naturalWidth * 5 === naturalHeight * 4) ||
                    (naturalHeight > naturalWidth && source.startsWith('https://static.politico.com/'))) {
           setPortraitSource(source);
