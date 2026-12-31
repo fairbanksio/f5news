@@ -198,6 +198,32 @@ test("recent small-image repairs verify larger bytes and respect the hourly cool
   }
 });
 
+test("Asia Economy shares the article and image deadline without extra checks", async t => {
+  let clock = now.getTime();
+  t.mock.method(Date, "now", () => clock);
+  for (const [elapsed, expected] of [[100, 2000], [1700, 1800], [2000, 1500], [3500, null]]) {
+    const post = record({ post_hint: "link", domain: "view.asiae.co.kr", url: "https://view.asiae.co.kr/en/article/IT/2026121701020312345" });
+    const usage = { lookups: 0, imageChecks: 0 };
+    const checks = [];
+    await backfillMissingPostImages("politics", {
+      newPostModel: model([post]), logger, now: () => now, publisherOnly: true, deadline: clock + 45000,
+      publisherRequestBudget: { remaining: 1, remainingImageChecks: 1, perPublisher: 1, usageFor: () => usage },
+      imageSourceImpl: async (_, options) => {
+        options.takePublisherRequest();
+        clock += elapsed;
+        return "https://cphoto.asiae.co.kr/listimglink/1/2026121701020398765_1797460000.jpg";
+      },
+      fetchImageWidthImpl: async (_, options) => {
+        assert.equal(options.noImageRedirects, true);
+        checks.push(options.imageTimeoutMs);
+        return 745;
+      },
+    });
+    assert.deepEqual(checks, expected ? [expected] : []);
+    assert.deepEqual(usage, { lookups: 1, imageChecks: checks.length });
+  }
+});
+
 test("old, large, unknown-size, and native-media records are excluded from quality repair", async () => {
   const posts = [
     record({ _id: "old", created_utc: now.getTime() / 1000 - 9 * 3600 }),
