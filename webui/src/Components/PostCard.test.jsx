@@ -365,6 +365,47 @@ describe('Times of Israel cover framing', () => {
   });
 });
 
+describe('New York Times cover framing', () => {
+  const nytimesPost = { ...post, domain: 'nytimes.com', url: 'https://www.nytimes.com/2026/12/30/opinion/example.html' };
+  const photo = 'https://static01.nyt.com/images/2026/12/30/multimedia/example/example-mediumSquareAt3X.jpg';
+
+  test.each([
+    [photo, 1800, 1801],
+    [photo.replace('.jpg', '-v2.jpg?quality=90'), 1802, 1800],
+  ])('fits the verified square cover %s without changing its source or card height', (thumbnail, width, height) => {
+    render(<PostCard post={{ ...nytimesPost, thumbnail }} elId={0} />);
+    const image = screen.getByRole('img');
+    const cardHeight = window.getComputedStyle(image).height;
+    expect(['168px', '210px']).toContain(cardHeight);
+    expect(window.getComputedStyle(image).objectFit).toBe('cover');
+
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', thumbnail);
+    expect(window.getComputedStyle(image).objectFit).toBe('contain');
+    expect(window.getComputedStyle(image).height).toBe(cardHeight);
+
+    fireEvent.error(image);
+    expect(image).toHaveAttribute('src', placeholderSrc);
+    expect(window.getComputedStyle(image).objectFit).toBe('cover');
+    expect(window.getComputedStyle(image).height).toBe(cardHeight);
+  });
+
+  test.each([
+    [photo.replace('static01.nyt.com', 'static01.nyt.com.example'), 1800, 1800],
+    [photo.replace('mediumSquareAt3X', 'articleLarge'), 1800, 1800],
+    [photo, 1800, 1200],
+    [photo, 1800, 1803],
+  ])('retains the default crop for %s at %i by %i', (thumbnail, width, height) => {
+    render(<PostCard post={{ ...nytimesPost, thumbnail }} elId={0} />);
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+    expect(image).toHaveAttribute('src', thumbnail);
+    expect(window.getComputedStyle(image).objectFit).toBe('cover');
+  });
+});
+
 describe('Politico cover fallback', () => {
   const politicoPost = { ...post, domain: 'politico.com', url: 'https://www.politico.com/news/story' };
   const photo = 'https://static.politico.com/ab/cd/0123456789abcdef0123456789ab/story.jpg';
