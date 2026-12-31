@@ -1442,6 +1442,9 @@ const apWireCover = async (data, url, load, newsdaySlug) => {
   return age >= 0 && age <= 24 * 60 * 60 * 1000 ? story.image : "";
 };
 
+const independentPoliticsPath = value =>
+  /^(?:http:\/\/independent\.co\.uk|https:\/\/www\.independent\.co\.uk)(\/news\/world\/americas\/us-politics\/[a-z0-9-]+-b\d{7}\.html)$/.exec(value)?.[1];
+
 const scmpWorldArticlePath = (value) => {
   const url = URL.parse(value);
   if (!url || !["scmp.com", "www.scmp.com"].includes(url.hostname) ||
@@ -1715,7 +1718,8 @@ const publisherFeedImages = (xml, feed) => {
     }
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
-  const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath;
+  const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
+    articlePath === independentPoliticsPath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
   if (strictItems &&
@@ -1746,6 +1750,16 @@ const publisherFeedImages = (xml, feed) => {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
+    }
+    if (articlePath === independentPoliticsPath) {
+      const guid = item.match(/<guid\b[^>]*>(b\d{7})<\/guid>/i)?.[1];
+      const tags = item.match(/<media:content\b[^>]*>/gi);
+      if (link !== "https://www.independent.co.uk" + article || item.match(/<guid\b/gi)?.length !== 1 ||
+          !guid || !article.endsWith("-" + guid + ".html") || tags?.length !== 1) continue;
+      const { url, medium } = parseAttributes(tags[0]);
+      if (medium === "image" && /^https:\/\/static\.independent\.co\.uk\/\d{4}(?:\/\d{2}){3,4}\/[\w.-]+\?/.test(url) &&
+          imageUrlWidth(url) > 320) images.set(article, url);
+      continue;
     }
     if (articlePath === moscowTimesPath) {
       images.set(article, moscowTimesImage(item, article));
@@ -2227,6 +2241,13 @@ const imageSource = async (data, options = {}) => {
         return story?.title && story.title === entry.title ? story.image : "";
       }
       if (stories.has(yesPath) && !entry) return "";
+    }
+    // Only the bare HTTP links need the feed. Canonical HTTPS links already yield article photos.
+    const independent = articleUrl.startsWith("http://") && independentPoliticsPath(articleUrl);
+    if (independent) {
+      const images = await load({ url: "https://www.independent.co.uk/news/world/americas/us-politics/rss",
+        articlePath: independentPoliticsPath });
+      return images?.get(independent) || "";
     }
     const path = sfgate.articlePath(articleUrl);
     if (path) return sfgate.findCover(path, load);
