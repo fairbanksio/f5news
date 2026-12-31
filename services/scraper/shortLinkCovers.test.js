@@ -196,6 +196,59 @@ for (const { name, article, handle, shortHost, did, sub } of [
       }
     });
 
+    const graphics = "https://www.bloomberg.com/graphics/2026-harbor-water-pollution/";
+    const graphicsTitle = "Harbor pollution affects regional shipping";
+    const graphicsRevision = "Harbor council debates shipping controls";
+
+    test("Bloomberg graphics uses the exact tracked redirect and reuses both cached responses", async () => {
+      const run = setup({ feed: [withTitle(graphicsTitle)], location: graphics + "?link_source=share&utm_source=social", trackBudget: true });
+      assert.equal(await run.resolve(graphics + "?taid=example&utm_medium=social", graphicsRevision), thumb);
+      assert.equal(await run.resolve(graphics, graphicsTitle), thumb);
+      assert.deepEqual(run.requests, expected);
+      assert.equal(run.articles, 0);
+    });
+
+    test("Bloomberg graphics rejects weak, conflicting or duplicate card evidence before checking links", async () => {
+      const conflicting = withTitle(graphicsTitle);
+      conflicting.post.record.embed.external.title += " today";
+      const duplicate = reusedTradeCard(graphicsTitle);
+      duplicate.post.record.embed.external.thumb.ref.$link = "bafyduplicate";
+      duplicate.post.embed.external.thumb = thumb.replace(cid, "bafyduplicate");
+      for (const [feed, headline, url = graphics] of [
+        [[withTitle("Harbor harbor affects regional shipping")], graphicsRevision],
+        [[withTitle("Harbor port affects regional shipping")], graphicsRevision, graphics.replace("water", "port")],
+        [[withTitle(graphicsTitle)], "Harbor harbor council debates fresh controls"],
+        [[withTitle(graphicsTitle)], "Regional shipping council debates fresh controls"],
+        [[conflicting], graphicsRevision],
+        [[withTitle(graphicsTitle), duplicate], graphicsRevision],
+      ]) {
+        const run = setup({ feed, location: url });
+        assert.equal(await run.resolve(url, headline), "");
+        assert.deepEqual(run.requests, [expected[0]]);
+        assert.equal(run.articles, 0);
+      }
+    });
+
+    test("Bloomberg graphics rejects redirects to another path or an unsupported query and honors the budget", async () => {
+      const unsupported = setup({ feed: [withTitle(graphicsTitle)], location: graphics });
+      assert.equal(await unsupported.resolve(graphics + "?edition=fixture", graphicsRevision), "");
+      assert.deepEqual(unsupported.requests, []);
+      assert.equal(unsupported.articles, 0);
+
+      for (const [location, budget] of [
+        [graphics.replace("2026", "2025"), 2],
+        [graphics.replace("pollution/", "pollution-update/"), 2],
+        [graphics + "?edition=fixture", 2],
+        [graphics, 1],
+        [graphics, 0],
+      ]) {
+        const run = setup({ feed: [withTitle(graphicsTitle)], location, budget, trackBudget: true });
+        assert.equal(await run.resolve(graphics, graphicsRevision), "");
+        assert.deepEqual(run.requests, expected.slice(0, budget));
+        assert.equal(run.articles, 0);
+      }
+    });
+
     test("Bloomberg does not follow the Reuters redirect intermediary", async () => {
       const run = setup({ budget: 3, location: intermediary, finalLocation: article });
       assert.equal(await run.resolve(), "");
