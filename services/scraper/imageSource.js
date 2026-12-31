@@ -535,7 +535,7 @@ const mapWithConcurrency = async (items, concurrency, mapper) => {
   return results;
 };
 
-const readResponseBody = async (response, maxBytes, measureImage = false) => {
+const readResponseBody = async (response, maxBytes, measureImage = false, headOnly = false) => {
   // A slow body can outlast the timeout even after the image header has arrived.
   let nextCheck = 10;
   const hasWidth = (chunks, size) => {
@@ -602,7 +602,8 @@ const readResponseBody = async (response, maxBytes, measureImage = false) => {
       );
       size += buffer.length;
 
-      if (size >= maxBytes || hasWidth(chunks, size)) {
+      const headComplete = headOnly && /<\/head\s*>/i.test(Buffer.concat(chunks).toString());
+      if (size >= maxBytes || hasWidth(chunks, size) || headComplete) {
         resolveOnce();
         response.body.destroy();
       }
@@ -1063,6 +1064,7 @@ const fetchImageWidth = async (url, options = {}) => {
         agent: makeSafeAgent(resolveHostname), redirect: "manual", signal: controller.signal,
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
+        if (options.noImageRedirects) return null;
         const location = getHeader(response, "location");
         if (!location) return null;
         nextUrl = new URL(location, nextUrl).href;
@@ -1967,6 +1969,8 @@ const peopleFeedPage = xml => {
 };
 
 const SBS_IMAGE = /^https:\/\/img\.sbs\.co\.kr\/newimg\/news\/\d{8}\/\d+_1280\.jpg$/;
+const asiaEconomyId = url => /^https:\/\/view\.asiae\.co\.kr\/en\/article\/[A-Z]+\/(\d{19})$/.exec(url)?.[1];
+const ASIA_ECONOMY_IMAGE = /^https:\/\/cphoto\.asiae\.co\.kr\/listimglink\/1\/\d{19}_\d{10}\.jpg$/;
 const STRAITS_IMAGE = /^https:\/\/cassette\.sphdigital\.com\.sg\/image\/straitstimes\/[a-f0-9]{64}\?t=og$/;
 const FOX_IMAGE = /^https:\/\/static\.foxnews\.com\/foxnews\.com\/content\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
 const TRUTHOUT_IMAGE = /^https:\/\/truthout\.org\/app\/uploads\/\d{4}\/\d{2}\/[\w-]+\.(?:jpe?g|png|webp)$/i;
@@ -2074,7 +2078,7 @@ const fetchPublisherFeed = async (feed, fetchImpl, resolveHostname, timeoutMs) =
       const expected = feed.json ? /^application\/json(?:;|$)/i :
         feed.html ? /^text\/html(?:;|$)/i : /\b(?:rss\+xml|xml)\b/i;
       if (!response.ok || !expected.test(type)) return null;
-      const body = await readResponseBody(response, PUBLISHER_FEED_MAX_BYTES);
+      const body = await readResponseBody(response, feed.headOnly ? 16 * 1024 : PUBLISHER_FEED_MAX_BYTES, false, feed.headOnly);
       if (feed.parse) return feed.parse(body);
       const images = publisherFeedImages(body, feed);
       // A single cached Top Stories response serves AP article paths and syndicated headlines.
@@ -2158,6 +2162,15 @@ const imageSource = async (data, options = {}) => {
       return story?.title && story.title === data.title ? story.image : "";
     }
     const parsedArticle = URL.parse(articleUrl);
+    const asiaId = asiaEconomyId(articleUrl);
+    if (asiaId) {
+      const canonical = "https://www.asiae.co.kr/en/article/" + asiaId;
+      const story = await cachedPublisherFeed({
+        url: articleUrl, html: true, useF5Agent: true, headOnly: true,
+        parse: html => /<\/head\s*>/i.test(html) ? syndicatedStory(html, canonical, ASIA_ECONOMY_IMAGE) : null,
+      }, SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs ?? 2000, 2000));
+      return story?.image || "";
+    }
     if (parsedArticle?.hostname === "calmatters.org") {
       const path = calMattersPath(articleUrl);
       if (!path) return "";
@@ -2305,6 +2318,7 @@ const imageSource = async (data, options = {}) => {
 };
 
 module.exports = {
+  asiaEconomyId,
   extractMetaImage,
   fetchArticleImage,
   REDDIT_LINK_PLACEHOLDER,
