@@ -20,6 +20,7 @@ const {
   GENERIC_COVERS,
   isGenericCover,
   publisherBudgetUrl,
+  asiaEconomyId,
   apArticlePath,
   politicoPath,
   politicoPhoto,
@@ -543,6 +544,9 @@ const backfillMissingPostImages = async (
     }
     if (bbcAsset && !cachedPhoto) return;
     const source = cachedPhoto ? () => cachedPhoto : imageSourceImpl;
+    // Share the existing 2 s article and 1.5 s image windows. A short head read leaves time for the photo.
+    const asiaDeadline = publisherOnly && publisherRequestBudget && !publisherTarget && asiaEconomyId(articleUrl)
+      ? Date.now() + 3500 : null;
     const thumbnail = publisherTarget?.imageUrl || await resolvePostImage(post, subreddit, "backfill", metrics, source, logger, redactionValues, {
       deadline, job, publisherOnly, takePublisherRequest,
       remainingPublisherRequests: publisherRequestBudget && (() =>
@@ -555,6 +559,8 @@ const backfillMissingPostImages = async (
       let thumbnailCandidate;
       if (thumbnail && thumbnail !== post.thumbnail && !isGenericCover(thumbnail) && (!publisherOnly || isPublisherUrl(thumbnail))) {
         const priorWidth = post.thumbnailMeasuredWidth ?? imageUrlWidth(post.thumbnail) ?? 320;
+        const imageTimeoutMs = asiaDeadline ? Math.min(2000, asiaDeadline - Date.now()) : undefined;
+        if (imageTimeoutMs <= 0) return;
         if (publisherRequestBudget) {
           publisher.imageChecks += 1;
           publisherRequestBudget.remainingImageChecks -= 1;
@@ -573,9 +579,11 @@ const backfillMissingPostImages = async (
             widthFailure = { reason, ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}) };
           }
         };
-        const replacementWidth = await fetchImageWidthImpl(thumbnail, publisherOnly
+        const widthOptions = publisherOnly
           ? { publisherOnly: true, ...(publisherTarget ? { httpsOnly: true } : { onImageFailure }) }
-          : undefined);
+          : undefined;
+        if (imageTimeoutMs) Object.assign(widthOptions, { imageTimeoutMs, noImageRedirects: true });
+        const replacementWidth = await fetchImageWidthImpl(thumbnail, widthOptions);
         const imageWidth = Number.isFinite(replacementWidth) && replacementWidth > 0 ? replacementWidth : null;
         // A placeholder can be wider than the actual story photo.
         if (imageWidth !== null && imageWidth > (generic ? 320 : priorWidth)) measuredWidth = imageWidth;
