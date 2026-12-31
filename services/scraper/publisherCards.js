@@ -25,8 +25,10 @@ const reutersPath = value => {
 
 const bloombergPath = value => {
   const url = URL.parse(value);
-  if (!url || url.origin !== "https://www.bloomberg.com" || url.username || url.password ||
-      !/^\/news\/articles\/\d{4}-\d{2}-\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+  if (!url || url.origin !== "https://www.bloomberg.com" || url.username || url.password) return "";
+  if (/^\/graphics\/\d{4}(?:-[a-z0-9]+)+\/?$/.test(url.pathname)) {
+    if (url.hash || [...url.searchParams.keys()].some(key => !/^(?:taid|link_source|utm_\w+)$/.test(key))) return "";
+  } else if (!/^\/news\/articles\/\d{4}-\d{2}-\d{2}\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -369,7 +371,17 @@ const findCover = async (articleUrl, title, load, canCheckRedirects = () => true
     const article = source.articlePath(articleUrl);
     if (article) return shortLinkCover(article, title, load, source, canCheckRedirects, retryMissing);
   }
+  if (/^https?:\/\/www\.bloomberg\.com\/graphics\//i.test(articleUrl)) return "";
   return null;
+};
+
+// Graphics can have a different social headline. Use shared terms only to select a redirect to verify.
+const matchesGraphic = (article, title, cardTitle) => {
+  const slug = new Set(article.split("/").at(-1).split("-").slice(1));
+  const post = new Set(headline(title).split(" "));
+  const terms = [...new Set(headline(cardTitle).split(" "))].filter(word => word.length >= 5);
+  const shared = terms.filter(word => post.has(word));
+  return shared.length >= 2 && shared.some(word => slug.has(word)) && terms.filter(word => slug.has(word)).length >= 2;
 };
 
 // Bloomberg can share a photo across editions. Only the primary card's redirect proves the story.
@@ -397,10 +409,12 @@ const sharedBloombergPhoto = (match, others, article, title, shortLink) => {
 
 const shortLinkCover = async (article, title, load, { articlePath, feed, shortLink }, canCheckRedirects, retryMissing) => {
   const cards = await load(feed);
+  const graphic = feed === bloomberg && article.startsWith("/graphics/");
+  const requireSameTitle = graphic || [associatedPress, americanProgress].includes(feed);
   const matches = cards?.filter(({ original, card }) =>
     typeof card.uri === "string" && shortLink.test(card.uri) &&
-    original.uri === card.uri && (![associatedPress, americanProgress].includes(feed) || original.title === card.title) &&
-    matchesTitle(title, card.title, feed));
+    original.uri === card.uri && (!requireSameTitle || original.title === card.title) &&
+    (matchesTitle(title, card.title, feed) || (graphic && matchesGraphic(article, title, card.title))));
   let match = matches?.length === 1 ? matches[0] : null;
   if (articlePath === reutersPath && matches?.length === 0) {
     // The original headline can survive in the slug. Verify only the newest matching post's destination.
@@ -415,7 +429,7 @@ const shortLinkCover = async (article, title, load, { articlePath, feed, shortLi
   const { uri, thumb } = match.card;
   if (articlePath === reutersPath || [bloomberg, associatedPress, miamiHerald, americanProgress].includes(feed)) {
     const others = cards.filter(({ card }) => card.thumb === thumb && card.uri !== uri);
-    if (others.length && (feed !== bloomberg || !sharedBloombergPhoto(match, others, article, title, shortLink))) return "";
+    if (others.length && (graphic || feed !== bloomberg || !sharedBloombergPhoto(match, others, article, title, shortLink))) return "";
   }
   let destination = await load({ url: uri, redirectOnly: true });
   if (articlePath === reutersPath && match.original.title === match.card.title && /^https:\/\/trib\.al\/[a-zA-Z0-9]+$/.test(destination)) {
