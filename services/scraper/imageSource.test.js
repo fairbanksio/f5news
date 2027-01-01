@@ -1311,6 +1311,30 @@ test("publisher JSON-LD uses article image fields without selecting publisher lo
   assert.equal(extractMetaImage(`<link rel="image_src" href="/declared.jpg">${html}`, "https://publisher.example/story"), "https://publisher.example/declared.jpg");
 });
 
+test("Economic Times AMP prefers the larger schema image only for the same Open Graph photo", () => {
+  const origin = "https://m.economictimes.com";
+  const story = origin + "/news/international/world-news/example-story/";
+  const page = story + "amp_articleshow/123456789.cms";
+  const canonical = story + "articleshow/123456789.cms";
+  const preview = origin + "/thumb/width-1200,height-900,imgsize-12345,msid-123456790/example-photo.jpg";
+  const version = (width, height) => origin +
+    `/thumb/msid-123456790,width-${width},height-${height},resizemode-4,imgsize-12345/example-photo.jpg`;
+  const full = version(1600, 900);
+  const resolve = (photo, url = page) => {
+    const schema = { "@type": "NewsArticle", url, mainEntityOfPage: canonical,
+      image: [version(1200, 900), photo, version(1200, 1200)] };
+    return extractMetaImage(`<meta property="og:image" content="${preview}">
+      <meta property="og:image:width" content="1200"><meta property="og:image:height" content="900">
+      <script type="application/ld+json">${JSON.stringify(schema)}</script>`, page,
+    { publisherOnly: true, articleUrl: page });
+  };
+
+  assert.equal(resolve(full), full);
+  assert.equal(resolve(full, page.replace("123456789", "123456788")), preview);
+  assert.equal(resolve(full.replace("msid-123456790", "msid-123456791")), preview);
+  assert.equal(resolve(full.replace("m.economictimes.com", "cdn.example")), preview);
+});
+
 test("publisher fallback uses the published full-size image anchor inside main content", () => {
   const html = `<header><a href="/masthead.jpg"><img width="900" height="200" src="/masthead-small.jpg"></a></header>
     <main><header><a href="/header.jpg"><img width="600" height="300" src="/header-small.jpg"></a></header>
