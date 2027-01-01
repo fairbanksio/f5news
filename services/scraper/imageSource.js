@@ -324,7 +324,15 @@ const toAbsoluteImageUrl = (imageUrl, pageUrl) => {
   }
 };
 
-const articleSchemaImages = (html) => {
+// Economic Times lists sizes in the path. Rank only variants of the same article's lead photo.
+const economicTimesWidth = (page, preview, node, image) => {
+  if (node.url !== page || node.mainEntityOfPage !== page.replace("/amp_articleshow/", "/articleshow/")) return;
+  const lead = /^https:\/\/m\.economictimes\.com\/thumb\/width-\d+,height-\d+,imgsize-(?<size>\d+),msid-(?<id>\d+)\/(?<file>[\w-]+\.jpg)$/.exec(preview)?.groups;
+  const variant = /^https:\/\/m\.economictimes\.com\/thumb\/msid-(?<id>\d+),width-(?<width>\d+),height-\d+,resizemode-4,imgsize-(?<size>\d+)\/(?<file>[\w-]+\.jpg)$/.exec(image)?.groups;
+  if (lead && variant && lead.id === variant.id && lead.size === variant.size && lead.file === variant.file) return variant.width;
+};
+
+const articleSchemaImages = (html, page, preview) => {
   const images = [];
   const scripts = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
   let match;
@@ -340,7 +348,7 @@ const articleSchemaImages = (html) => {
       const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
       if (!types.some(type => ["Article", "NewsArticle", "BlogPosting"].includes(type))) continue;
       for (const image of Array.isArray(node.image) ? node.image : [node.image]) {
-        if (typeof image === "string") images.push({ url: image });
+        if (typeof image === "string") images.push({ url: image, width: preview && economicTimesWidth(page, preview, node, image) });
         else if (image && typeof image === "object") {
           if (typeof image.url === "string") images.push({ url: image.url, width: image.width });
           if (typeof image.contentUrl === "string") images.push({ url: image.contentUrl, width: image.width });
@@ -497,7 +505,9 @@ const extractMetaImage = (html, pageUrl, { publisherOnly = false, onCbcImage, ar
     if (renamedCbc) return "";
   }
   const allowedUrl = (url) => url && (!publisherOnly || (isPublisherUrl(url) && !isGenericCover(url)));
-  const candidates = [...ogImages, ...twitterImages, ...links, ...articleSchemaImages(boundedHtml)];
+  const etPreview = publisherOnly && articleUrl === pageUrl && ogImages.length === 1 &&
+    /^https:\/\/m\.economictimes\.com\/(?:[a-z0-9-]+\/)+amp_articleshow\/\d+\.cms$/.test(pageUrl) && ogImages[0].url;
+  const candidates = [...ogImages, ...twitterImages, ...links, ...articleSchemaImages(boundedHtml, pageUrl, etPreview)];
   let first;
   let widest;
   for (const candidate of candidates) {
