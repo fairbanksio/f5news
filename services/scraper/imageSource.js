@@ -1275,6 +1275,8 @@ const bbcArticlePath = value => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const bbcUkPath = value => /^https:\/\/www\.bbc\.co\.uk\//.test(value) ? bbcArticlePath(value) : "";
+
 const bbcPhoto = value => {
   const pattern = /^https:\/\/ichef\.bbci\.co\.uk\/ace\/branded_news\/\d+\/cpsprodpb\/[a-f0-9]+\/live\/[a-f0-9-]+\.jpg$/;
   return pattern.test(value) ? value : "";
@@ -1547,6 +1549,7 @@ const moscowTimesImage = (item, article) => {
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://feeds.bbci.co.uk/news/uk/rss.xml", articlePath: bbcUkPath },
   { url: "https://www.themoscowtimes.com/rss/news", articlePath: moscowTimesPath, useF5Agent: true },
   { url: "https://www.washingtontimes.com/rss/headlines/news/politics/", articlePath: washingtonTimesPath,
     subreddit: "politics", feedOnly: true, imageHost: "twt-thumbs.washtimes.com", enclosurePath: "/media/image/" },
@@ -1728,7 +1731,7 @@ const publisherFeedImages = (xml, feed) => {
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
   const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
-    articlePath === independentPoliticsPath;
+    articlePath === independentPoliticsPath || articlePath === bbcUkPath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
   if (strictItems &&
@@ -1759,6 +1762,18 @@ const publisherFeedImages = (xml, feed) => {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
+    }
+    if (articlePath === bbcUkPath) {
+      const canonical = "https://www.bbc.co.uk" + article;
+      const guid = item.match(/<guid\b[^>]*>([^<>]+)<\/guid>/i)?.[1]?.trim();
+      const tags = item.match(/<media:thumbnail\b[^>]*>/gi);
+      if (decodeHtml(link) !== canonical + "?at_medium=RSS&at_campaign=rss" ||
+          item.match(/<guid\b/gi)?.length !== 1 || guid !== canonical + "#0" || tags?.length !== 1) continue;
+      const { url, width, height } = parseAttributes(tags[0]);
+      if (width !== "240" || !["134", "135"].includes(height) ||
+          !/^https:\/\/ichef\.bbci\.co\.uk\/ace\/standard\/240\/cpsprodpb\/[a-f0-9]+\/live\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jpg$/.test(url)) continue;
+      images.set(article, url.replace("/standard/240/", "/standard/1024/"));
+      continue;
     }
     if (articlePath === independentPoliticsPath) {
       const guid = item.match(/<guid\b[^>]*>(b\d{7})<\/guid>/i)?.[1];
@@ -2280,6 +2295,12 @@ const imageSource = async (data, options = {}) => {
           Date.now() - data.thumbnailPreviewSince.getTime() >= SCHEDULED_PUBLISHER_FEED_TTL_MS &&
           options.remainingPublisherRequests?.() >= 2 && !hasCachedFeed(feed.url)) break;
       // Switch sources on a later completed check without adding a request on a miss.
+      if (feed.articlePath === bbcUkPath) {
+        // An RSS miss plus a redirect can exhaust both slots without recording a check.
+        // Allow an hourly retry, then reserve both slots for the article if RSS is cold.
+        const since = data.thumbnailPreviewSince instanceof Date ? data.thumbnailPreviewSince.getTime() : data.created_utc * 1000;
+        if (lastHour !== null || (Date.now() - since >= 90 * 60_000 && !hasCachedFeed(feed.url))) break;
+      }
       if ([skyNewsPath, iltaSanomatId, scienceNewsPath].includes(feed.articlePath) &&
           lastHour !== null && lastHour % 2 === 0) break;
       if (feed.articlePath === wsjPath && article.startsWith("/finance/")) {
@@ -2308,6 +2329,7 @@ const imageSource = async (data, options = {}) => {
         }
         return image;
       }
+      if (feed.articlePath === bbcUkPath && !images) return "";
       if (feed.articlePath === nbcNewYorkPath && (!images || NBC_NY_TILE.test(data.thumbnail))) return "";
       if (feed.url === AP_US_NEWS_FEED) {
         if (!images) return "";
