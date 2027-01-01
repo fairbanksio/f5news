@@ -1463,6 +1463,9 @@ const apWireCover = async (data, url, load, newsdaySlug) => {
   return age >= 0 && age <= 24 * 60 * 60 * 1000 ? story.image : "";
 };
 
+const investingStockPath = value =>
+  /^https:\/\/www\.investing\.com(\/news\/stock-market-news\/[\w-]+-\d{7})$/.exec(value)?.[1];
+
 const independentPoliticsPath = value =>
   /^(?:http:\/\/independent\.co\.uk|https:\/\/www\.independent\.co\.uk)(\/news\/world\/americas\/us-politics\/[a-z0-9-]+-b\d{7}\.html)$/.exec(value)?.[1];
 
@@ -1559,6 +1562,8 @@ const moscowTimesImage = (item, article) => {
 };
 
 const SCHEDULED_PUBLISHER_FEEDS = [
+  { url: "https://www.investing.com/rss/news_25.rss", articlePath: investingStockPath,
+    imageHost: "content-media.investing.com", enclosurePath: "/" },
   { url: "https://feeds.bbci.co.uk/news/uk/rss.xml", articlePath: bbcUkPath },
   { url: "https://www.themoscowtimes.com/rss/news", articlePath: moscowTimesPath, useF5Agent: true },
   { url: "https://www.washingtontimes.com/rss/headlines/news/politics/", articlePath: washingtonTimesPath,
@@ -1641,16 +1646,20 @@ const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
   return "";
 };
 
-const isKxanEnclosure = (item, image, enclosurePath) => {
+const isSinglePhotoEnclosure = (item, image, { enclosurePath, articlePath }) => {
   if (!image) return false;
   const tags = item.match(/<enclosure\b[^>]*>/gi);
   if (tags?.length !== 1 || !/^<enclosure(?:\s+(?:url|type|length)\s*=\s*(?:"[^"]*"|'[^']*')){3}\s*\/>$/i.test(tags[0])) return false;
   const { url, type, length } = parseAttributes(tags[0]);
+  if (image !== url || !/^[1-9]\d*$/.test(length)) return false;
+  if (articlePath === investingStockPath) {
+    return type === "image/jpeg" && /^https:\/\/content-media\.investing\.com\/(?:news|trkd-images)\/[\w-]+\.jpg$/.test(image);
+  }
   const rendition = new URL(image);
   const width = rendition.search.match(/^\?w=([1-9]\d{2,3})$/)?.[1];
   const extension = rendition.pathname.slice(enclosurePath.length)
     .match(/^\d{4}\/(?:0[1-9]|1[0-2])\/[\w.-]+\.(jpe?g|png)$/i)?.[1]?.toLowerCase();
-  return image === url && !rendition.hash && Number(width) >= 320 && /^[1-9]\d*$/.test(length) &&
+  return !rendition.hash && Number(width) >= 320 &&
     !!extension && type === (extension === "png" ? "image/png" : "image/jpeg");
 };
 
@@ -1741,7 +1750,7 @@ const publisherFeedImages = (xml, feed) => {
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
   const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
-    articlePath === independentPoliticsPath || articlePath === bbcUkPath;
+    articlePath === independentPoliticsPath || articlePath === bbcUkPath || articlePath === investingStockPath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
   if (strictItems &&
@@ -1801,7 +1810,8 @@ const publisherFeedImages = (xml, feed) => {
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
-      if (articlePath === kxanInvestigationsPath && !isKxanEnclosure(item, image, enclosurePath)) continue;
+      if ((articlePath === kxanInvestigationsPath || articlePath === investingStockPath) &&
+          !isSinglePhotoEnclosure(item, image, feed)) continue;
       if (articlePath === washingtonTimesPath) {
         const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
         const enclosures = item.match(/<enclosure\b[^>]*>/gi);
@@ -2357,7 +2367,7 @@ const imageSource = async (data, options = {}) => {
         const second = await load({ ...feed, url: feed.url + "?paged=2" });
         return second?.get(article) || "";
       }
-      if ([elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath, moscowTimesPath, ohioCapitalJournalPath].includes(feed.articlePath) &&
+      if ([elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath, moscowTimesPath, ohioCapitalJournalPath, investingStockPath].includes(feed.articlePath) &&
           (!images?.size || images.has(article))) return "";
       if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
           feed.url === AP_TOP_STORIES_FEED) return "";
