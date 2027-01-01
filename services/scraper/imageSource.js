@@ -1501,6 +1501,13 @@ const fiveNewsArticlePath = (value) => {
   return url.pathname.replace(/\/$/, "");
 };
 
+const wzzmArticlePath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.wzzm13.com" || url.username || url.password ||
+      !/^\/article\/news\/(?:[a-z0-9-]+\/)+69-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/?$/.test(url.pathname)) return "";
+  return url.pathname.replace(/\/$/, "");
+};
+
 const skyNewsPath = value => {
   const url = URL.parse(value);
   if (url?.origin !== "https://news.sky.com" || url.username || url.password ||
@@ -1581,6 +1588,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: "https://www.al.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: alNewsPath, imageHost: "www.al.com" },
   { url: "https://www.silive.com/arc/outboundfeeds/rss/?outputType=xml", articlePath: siLivePath, imageHost: "www.silive.com", feedOnly: true },
   { url: "https://www.nbcnewyork.com/?rss=y", articlePath: nbcNewYorkPath, imageHost: "media.nbcnewyork.com" },
+  { url: "https://www.wzzm13.com/feeds/syndication/rss/news", articlePath: wzzmArticlePath,
+    imageHost: "media.tegna-media.com", enclosurePath: "/assets/WZZM/images/" },
   { url: "https://www.5newsonline.com/feeds/syndication/rss/news", articlePath: fiveNewsArticlePath,
     imageHost: "media.tegna-media.com", enclosurePath: "/assets/KFSM/images/" },
   { url: ATLANTIC_FEED, articlePath: atlanticArticlePath, imageHost: "cdn.theatlantic.com", atom: true },
@@ -1646,12 +1655,17 @@ const publisherEnclosureImage = (item, imageHost, enclosurePath) => {
   return "";
 };
 
-const isSinglePhotoEnclosure = (item, image, { enclosurePath, articlePath }) => {
+const isSinglePhotoEnclosure = (item, image, { enclosurePath, articlePath }, article) => {
   if (!image) return false;
   const tags = item.match(/<enclosure\b[^>]*>/gi);
   if (tags?.length !== 1 || !/^<enclosure(?:\s+(?:url|type|length)\s*=\s*(?:"[^"]*"|'[^']*')){3}\s*\/>$/i.test(tags[0])) return false;
   const { url, type, length } = parseAttributes(tags[0]);
   if (image !== url || !/^[1-9]\d*$/.test(length)) return false;
+  if (articlePath === wzzmArticlePath) {
+    const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1]?.trim();
+    return item.match(/<guid\b/gi)?.length === 1 && article.endsWith("/69-" + guid) && type === "image/jpeg" &&
+      /^https:\/\/media\.tegna-media\.com\/assets\/WZZM\/images\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/\d{8}T\d{6})?\/\1_750x422\.jpg$/.test(image);
+  }
   if (articlePath === investingStockPath) {
     return type === "image/jpeg" && /^https:\/\/content-media\.investing\.com\/(?:news|trkd-images)\/[\w-]+\.jpg$/.test(image);
   }
@@ -1750,7 +1764,7 @@ const publisherFeedImages = (xml, feed) => {
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
   const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
-    articlePath === independentPoliticsPath || articlePath === bbcUkPath || articlePath === investingStockPath;
+    articlePath === independentPoliticsPath || articlePath === bbcUkPath || articlePath === investingStockPath || articlePath === wzzmArticlePath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
   if (strictItems &&
@@ -1810,8 +1824,8 @@ const publisherFeedImages = (xml, feed) => {
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
-      if ((articlePath === kxanInvestigationsPath || articlePath === investingStockPath) &&
-          !isSinglePhotoEnclosure(item, image, feed)) continue;
+      if ([kxanInvestigationsPath, investingStockPath, wzzmArticlePath].includes(articlePath) &&
+          !isSinglePhotoEnclosure(item, image, feed, article)) continue;
       if (articlePath === washingtonTimesPath) {
         const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
         const enclosures = item.match(/<enclosure\b[^>]*>/gi);
@@ -2367,6 +2381,8 @@ const imageSource = async (data, options = {}) => {
         const second = await load({ ...feed, url: feed.url + "?paged=2" });
         return second?.get(article) || "";
       }
+      if (feed.articlePath === wzzmArticlePath &&
+          (!images || images.has(article) || ![...images.values()].some(Boolean))) return "";
       if ([elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath, moscowTimesPath, ohioCapitalJournalPath, investingStockPath].includes(feed.articlePath) &&
           (!images?.size || images.has(article))) return "";
       if (feed.feedOnly || feed.articlePath === fastCompanyPath || feed.articlePath === alNewsPath ||
