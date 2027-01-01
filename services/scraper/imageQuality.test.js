@@ -1515,17 +1515,21 @@ const bbcLegacyCover = "https://ichef.bbci.co.uk/news/1024/branded_news/abcd/liv
 const legacyLastCheck = new Date(now.getTime() - 2 * 3600 * 1000);
 const legacyBbcCover = { thumbnail: bbcLegacyCover, thumbnailMeasuredWidth: 1024 };
 
-test("scheduled BBC legacy upgrades remeasure the same cached photo across BBC article hosts", async () => {
+test("scheduled BBC upgrades remeasure the same cached photo for legacy and RSS covers", async () => {
   const cached = bbcCachedPost({ thumbnailQualityCheckedAt: new Date(legacyLastCheck.getTime() - 1000) });
-  const { stored, requests, probes, job } = await checkBbcArticleCache([cached], 1100, legacyLastCheck, legacyBbcCover);
-  assert.equal(stored.thumbnail, bbcCover);
-  assert.equal(stored.thumbnailMeasuredWidth, 1100);
-  assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
-  assert.deepEqual(requests, []);
-  assert.deepEqual(probes, [bbcCover]);
-  assert.equal(job.publisherLookups, 0);
-  assert.equal(job.publisherImageChecks, 1);
-  assert.equal(job.publisherCoversUpdated, 1);
+  const rssCover = bbcCover.replace("/branded_news/1200/", "/standard/1024/");
+  for (const thumbnail of [bbcLegacyCover, rssCover]) {
+    const { stored, requests, probes, job } = await checkBbcArticleCache([cached], 1100, legacyLastCheck,
+      { thumbnail, thumbnailMeasuredWidth: 1024 });
+    assert.equal(stored.thumbnail, bbcCover);
+    assert.equal(stored.thumbnailMeasuredWidth, 1100);
+    assert.equal(stored.thumbnailQualityCheckedAt.getTime(), now.getTime());
+    assert.deepEqual(requests, []);
+    assert.deepEqual(probes, [bbcCover]);
+    assert.equal(job.publisherLookups, 0);
+    assert.equal(job.publisherImageChecks, 1);
+    assert.equal(job.publisherCoversUpdated, 1);
+  }
 });
 
 test("scheduled BBC legacy upgrades skip unconfirmed matches without fetching the article", async () => {
