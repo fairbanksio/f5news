@@ -49,7 +49,7 @@ const IMAGE_BACKFILL_LOOKBACK_SECONDS = 8 * 60 * 60;
 const IMAGE_QUALITY_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const POLITICS_COOLDOWN_GRACE_MS = 5_000;
 const MISSING_COVER_RETRY_MINUTES = 30;
-const BBC_NEWS_PHOTO = /^https:\/\/ichef\.bbci\.co\.uk\/news\/\d+\/branded_news\/([a-f0-9]+\/live\/[a-f0-9-]+\.jpg)$/;
+const BBC_NEWS_PHOTO = /^https:\/\/ichef\.bbci\.co\.uk\/(?:news\/\d+\/branded_news|ace\/standard\/1024\/cpsprodpb)\/([a-f0-9]+\/live\/[a-f0-9-]+\.jpg)$/;
 
 const persistenceOptions = (options, deadline) => {
   if (!deadline) return options;
