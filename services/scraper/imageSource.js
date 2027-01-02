@@ -1202,6 +1202,26 @@ const nytSectionArticlePath = section => value => {
   return article.split("/")[4] === section ? article : "";
 };
 
+// Some shared World links use the complete headline as the slug instead of the RSS slug.
+const nytWorldAlias = (item, article, link, images) => {
+  const title = decodeHtml(item.match(/<title>([^<]+)<\/title>/i)?.[1] || "").trim();
+  if (title.length < 50 || title.split(/\s+/).length < 8) return;
+  const slug = title.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const key = "headline:" + article.slice(0, article.lastIndexOf("/") + 1) + slug + ".html";
+  const guid = item.match(/<guid isPermaLink="true">([^<]+)<\/guid>/i)?.[1]?.trim();
+  const valid = !images.has(key) && link === "https://www.nytimes.com" + article && guid === link &&
+    item.match(/<title\b/gi)?.length === 1 && item.match(/<link\b/gi)?.length === 1 &&
+    item.match(/<guid\b/gi)?.length === 1 && item.match(/<media:content\b/gi)?.length === 1;
+  images.set(key, valid ? { article, title } : null);
+};
+
+const news18WorldPath = value => {
+  const url = URL.parse(value);
+  if (url?.origin !== "https://www.news18.com" || url.username || url.password ||
+      !/^\/(?:amp\/)?world\/[a-z0-9-]+-\d{8}\.html$/.test(url.pathname)) return "";
+  return url.pathname.replace(/^\/amp\//, "/");
+};
+
 const isPeopleUrl = value => ["people.com", "www.people.com"].includes(URL.parse(value)?.hostname);
 const peopleArticlePath = value => {
   const url = URL.parse(value);
@@ -1613,6 +1633,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: AP_US_NEWS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: AP_TOP_STORIES_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "worldnews" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
+  { url: "https://www.news18.com/commonfeeds/v1/eng/rss/world.xml", articlePath: news18WorldPath,
+    imageHost: "images.news18.com", feedOnly: true },
   { url: SCMP_CHINA_FEED, articlePath: scmpArticlePath("china"), imageHost: "cdn.i-scmp.com", feedOnly: true },
   { url: SCMP_WORLD_FEED, articlePath: scmpArticlePath("world"), imageHost: "cdn.i-scmp.com" },
   ...Array.from(NYT_SECTION_FEEDS, ([section, name]) => ({
@@ -1765,14 +1787,15 @@ const publisherFeedImages = (xml, feed) => {
   const images = new Map();
   // Keep offsets for feeds that wrap their featured image in CDATA.
   const markup = xml.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, block => {
-    // The Washington Times wraps both the link and GUID in CDATA.
-    if (articlePath === washingtonTimesPath && block.startsWith("<![CDATA[")) {
+    // The Washington Times and News18 wrap both the link and GUID in CDATA.
+    if ((articlePath === washingtonTimesPath || articlePath === news18WorldPath) && block.startsWith("<![CDATA[")) {
       const value = block.slice(9, -3).trim();
-      return !/[<>]/.test(value) && washingtonTimesPath(value) ? value : "";
+      return !/[<>]/.test(value) && articlePath(value) ? value : "";
     }
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
-  const strictItems = feed.url === SCMP_CHINA_FEED ||
+  const nytWorld = feed.url === NYT_RSS_BASE + "World.xml" && /<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup);
+  const strictItems = nytWorld || feed.url === SCMP_CHINA_FEED || articlePath === news18WorldPath ||
     articlePath === kforLocalPath || articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
     articlePath === independentPoliticsPath || articlePath === bbcUkPath || articlePath === investingStockPath || articlePath === wzzmArticlePath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
@@ -1799,12 +1822,23 @@ const publisherFeedImages = (xml, feed) => {
       : item.match(/<link\s*>([^<>]+)<\/link\s*>/i)?.[1]?.trim();
     const article = link && articlePath(decodeHtml(link));
     if (!article) continue;
+    if (nytWorld) nytWorldAlias(item, article, link, images);
     if (strictItems || [iltaSanomatId, skyNewsPath, scienceNewsPath, wsjPath, washingtonTimesPath].includes(articlePath) ||
         feed.url === AP_SPORTS_FEED ||
         imageHost === FRANCE24_IMAGE_HOST || feed.url === PBS_RSS_BASE + "world") {
       const duplicate = images.has(article);
       images.set(article, "");
       if (duplicate || item.match(/<link\s*>/gi)?.length !== 1) continue;
+    }
+    if (articlePath === news18WorldPath) {
+      const guid = item.match(/<guid>([^<]+)<\/guid>/i)?.[1]?.trim();
+      const tags = item.match(/<media:content\b[^>]*>/gi);
+      if (link !== "https://www.news18.com" + article || guid !== link ||
+          item.match(/<guid\b/gi)?.length !== 1 || tags?.length !== 1) continue;
+      const { url, medium, width } = parseAttributes(tags[0]);
+      if (medium === "image" && Number(width) >= 320 &&
+          /^https:\/\/images\.news18\.com\/ibnlive\/uploads\/\d{4}\/\d{2}\/[\w.-]+\.(?:jpe?g|png)$/i.test(url)) images.set(article, url);
+      continue;
     }
     if (articlePath === bbcUkPath) {
       const canonical = "https://www.bbc.co.uk" + article;
@@ -2366,6 +2400,10 @@ const imageSource = async (data, options = {}) => {
       const feedTimeoutMs = feed.timeoutMs || NYT_FALLBACK_TIMEOUT_MS;
       const images = await cachedPublisherFeed(feed,
         SCHEDULED_PUBLISHER_FEED_TTL_MS, options, Math.min(options.timeoutMs || feedTimeoutMs, feedTimeoutMs));
+      if (feed.url === NYT_RSS_BASE + "World.xml" && images && !images.has(article)) {
+        const alias = images.get("headline:" + article);
+        return alias && alias.title === data.title ? images.get(alias.article) || "" : "";
+      }
       const image = images?.get(article);
       if (image) {
         if (feed.imageHost === "i.cbc.ca" && CBC_FULL_IMAGE.test(image)) {
