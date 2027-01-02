@@ -33,6 +33,9 @@ for (const [name, url, feed, image, imageMarkup] of [
   ["NYT Technology", "https://www.nytimes.com/2026/12/07/technology/example.html",
     "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", "https://static01.nyt.com/images/technology.jpg",
     '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/technology.jpg" width="1800" />'],
+  ["NYT Arts", "https://www.nytimes.com/2026/12/07/arts/example.html",
+    "https://rss.nytimes.com/services/xml/rss/nyt/Arts.xml", "https://static01.nyt.com/images/arts.jpg",
+    '<media:content height="788" medium="image" url="https://static01.nyt.com/images/arts.jpg" width="789" />'],
   ["NYT Movies", "https://www.nytimes.com/2026/12/07/movies/example.html",
     "https://rss.nytimes.com/services/xml/rss/nyt/Movies.xml", "https://static01.nyt.com/images/film.jpg",
     '<media:content height="1800" medium="image" url="https://static01.nyt.com/images/film.jpg" width="1800" />'],
@@ -83,7 +86,10 @@ for (const [name, url, feed, image, imageMarkup] of [
   });
 }
 
-for (const [section, feed] of [["business/energy-environment", "Business"], ["world/europe", "World"], ["movies", "Movies"], ["opinion", "Opinion"]]) {
+for (const [section, feed] of [
+  ["business/energy-environment", "Business"], ["world/europe", "World"],
+  ["arts", "Arts"], ["movies", "Movies"], ["opinion", "Opinion"],
+]) {
   test("NYT " + feed + " skips article requests after a feed miss or restriction", async () => {
     const url = "https://www.nytimes.com/2026/12/07/" + section + "/example.html";
     for (const status of feed === "Business" ? [200, 403, 429] : [200]) {
