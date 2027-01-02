@@ -1339,13 +1339,17 @@ const uPoliticsPath = value => {
 const nativeNewsPath = sectionArticlePath("nativenewsonline.net");
 const lawCrimePath = sectionArticlePath("lawandcrime.com");
 const KXAN_ORIGIN = "https://www.kxan.com";
-const kxanInvestigationsPath = value => {
+const KFOR_ORIGIN = "https://kfor.com";
+const nexstarArticlePath = (origin, path) => value => {
   const url = URL.parse(value);
-  if (url?.origin !== KXAN_ORIGIN || url.username || url.password || url.hash ||
+  if (url?.origin !== origin || url.username || url.password || url.hash ||
       [...url.searchParams.keys()].some(key => !key.startsWith("utm_")) ||
-      !/^\/investigations\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+      !path.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
+
+const kxanInvestigationsPath = nexstarArticlePath(KXAN_ORIGIN, /^\/investigations\/[a-z0-9-]+\/?$/);
+const kforLocalPath = nexstarArticlePath(KFOR_ORIGIN, /^\/news\/local\/[a-z0-9-]+\/?$/);
 
 const calMattersPath = value => {
   const url = URL.parse(value);
@@ -1621,6 +1625,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
     featuredImagePath: "/lc/cnt/uploads/" },
   { url: "https://upolitics.com/feed/", articlePath: uPoliticsPath, timeoutMs: 2000,
     imageHost: "upolitics.com", featuredImagePath: "/wp-content/uploads/" },
+  { url: KFOR_ORIGIN + "/news/local/feed/", articlePath: kforLocalPath,
+    imageHost: "kfor.com", enclosurePath: "/wp-content/uploads/sites/3/" },
   { url: KXAN_ORIGIN + "/investigations/feed/", articlePath: kxanInvestigationsPath,
     imageHost: "www.kxan.com", enclosurePath: "/wp-content/uploads/sites/40/" },
   { url: EL_PASO_MATTERS_ORIGIN + "/feed/", articlePath: elPasoMattersPath,
@@ -1763,7 +1769,7 @@ const publisherFeedImages = (xml, feed) => {
     }
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
-  const strictItems = articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
+  const strictItems = articlePath === kforLocalPath || articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
     articlePath === independentPoliticsPath || articlePath === bbcUkPath || articlePath === investingStockPath || articlePath === wzzmArticlePath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
@@ -1824,7 +1830,7 @@ const publisherFeedImages = (xml, feed) => {
     }
     if (enclosurePath) {
       const image = publisherEnclosureImage(item, imageHost, enclosurePath);
-      if ([kxanInvestigationsPath, investingStockPath, wzzmArticlePath].includes(articlePath) &&
+      if ([kforLocalPath, kxanInvestigationsPath, investingStockPath, wzzmArticlePath].includes(articlePath) &&
           !isSinglePhotoEnclosure(item, image, feed, article)) continue;
       if (articlePath === washingtonTimesPath) {
         const guid = item.match(/<guid\b[^>]*>([^<]+)<\/guid>/i)?.[1];
@@ -2381,7 +2387,7 @@ const imageSource = async (data, options = {}) => {
         const second = await load({ ...feed, url: feed.url + "?paged=2" });
         return second?.get(article) || "";
       }
-      if (feed.articlePath === wzzmArticlePath &&
+      if ((feed.articlePath === wzzmArticlePath || feed.articlePath === kforLocalPath) &&
           (!images || images.has(article) || ![...images.values()].some(Boolean))) return "";
       if ([elPasoMattersPath, uPoliticsPath, kxanInvestigationsPath, moscowTimesPath, ohioCapitalJournalPath, investingStockPath].includes(feed.articlePath) &&
           (!images?.size || images.has(article))) return "";
