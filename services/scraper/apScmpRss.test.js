@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const { imageSource, publisherBudgetUrl } = require("./imageSource");
+const { rssFixture } = require("./test-fixtures/rss.test.helpers");
 
 const apUs = "https://flipboard.com/@associatedpress/u.s.-news-lhl4uphvz.rss";
 const apFeed = "https://flipboard.com/@associatedpress/health-l59qepnvz.rss";
@@ -287,6 +288,19 @@ test("SCMP China matches the full story path and skips article requests on misse
   assert.equal(await resolve(duplicate), "");
   assert.deepEqual(requests, ["https://www.scmp.com/rss/4/feed/"]);
   assert.equal(remaining, 1);
+});
+
+test("SCMP China Economy uses its own cached feed and rejects duplicate paths", async () => {
+  const article = "https://www.scmp.com/economy/china-economy/article/1234567/example-story";
+  const feed = "https://www.scmp.com/rss/318421/feed/";
+  const entry = item(article, media(scmpImage.replace("&", "&amp;"), 2560));
+  const { setup, assertMiss } = rssFixture({ article, feed, items: entry });
+  const run = setup({ budget: 2 });
+  assert.equal(await run.resolve(article + "?module=top_story"), scmpImage);
+  assert.equal(await run.resolve(), scmpImage);
+  assert.equal(await run.resolve(article + "-unrelated"), "");
+  assert.deepEqual(run.requests, [feed]);
+  await assertMiss({ items: entry + entry });
 });
 
 test("SCMP World uses the final RSS endpoint and keeps its transformed publisher image", async () => {
