@@ -1173,6 +1173,7 @@ const AP_SPORTS_FEED = "https://flipboard.com/@associatedpress/sports-uv5v9mtcz.
 // Slug terms only select the feed. The complete article path must still match.
 const AP_SPORTS_PATH = /(?:^\/article\/|-)(?:nba|wnba|nfl|nhl|mlb|ncaa|olympics|handball|basketball|football|soccer|baseball|hockey|tennis|world-cup)-/;
 const AP_NEWS_FALLBACKS = [AP_TOP_STORIES_FEED, AP_HEALTH_FEED, AP_BUSINESS_FEED];
+const SCMP_CHINA_FEED = "https://www.scmp.com/rss/4/feed/";
 const SCMP_WORLD_FEED = "https://www.scmp.com/rss/5/feed/";
 const NYT_RSS_BASE = "https://rss.nytimes.com/services/xml/rss/nyt/";
 const LGBTQ_NATION_FEED = "https://www.lgbtqnation.com/feed/";
@@ -1473,11 +1474,12 @@ const investingStockPath = value =>
 const independentPoliticsPath = value =>
   /^(?:http:\/\/independent\.co\.uk|https:\/\/www\.independent\.co\.uk)(\/news\/world\/americas\/us-politics\/[a-z0-9-]+-b\d{7}\.html)$/.exec(value)?.[1];
 
-const scmpWorldArticlePath = (value) => {
+const scmpArticlePath = section => value => {
   const url = URL.parse(value);
   if (!url || !["scmp.com", "www.scmp.com"].includes(url.hostname) ||
       !isPublisherUrl(value, { httpsOnly: true }) ||
-      !/^\/news\/world\/(?:[a-z0-9-]+\/)*article\/\d+\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
+      !url.pathname.startsWith("/news/" + section + "/") ||
+      !/^\/news\/[a-z]+\/(?:[a-z0-9-]+\/)*article\/\d+\/[a-z0-9-]+\/?$/.test(url.pathname)) return "";
   return url.pathname.replace(/\/$/, "");
 };
 
@@ -1611,7 +1613,8 @@ const SCHEDULED_PUBLISHER_FEEDS = [
   { url: AP_US_NEWS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "news" },
   { url: AP_TOP_STORIES_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "worldnews" },
   { url: AP_POLITICS_FEED, articlePath: apArticlePath, imageHost: "ic-cdn.flipboard.com", subreddit: "politics" },
-  { url: SCMP_WORLD_FEED, articlePath: scmpWorldArticlePath, imageHost: "cdn.i-scmp.com" },
+  { url: SCMP_CHINA_FEED, articlePath: scmpArticlePath("china"), imageHost: "cdn.i-scmp.com", feedOnly: true },
+  { url: SCMP_WORLD_FEED, articlePath: scmpArticlePath("world"), imageHost: "cdn.i-scmp.com" },
   ...Array.from(NYT_SECTION_FEEDS, ([section, name]) => ({
     url: `${NYT_RSS_BASE}${name}.xml`,
     articlePath: nytSectionArticlePath(section), imageHost: "static01.nyt.com", feedOnly: ["business", "world", "arts", "movies", "opinion"].includes(section),
@@ -1769,7 +1772,8 @@ const publisherFeedImages = (xml, feed) => {
     }
     return featuredImagePath ? " ".repeat(block.length) : "";
   });
-  const strictItems = articlePath === kforLocalPath || articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
+  const strictItems = feed.url === SCMP_CHINA_FEED ||
+    articlePath === kforLocalPath || articlePath === kxanInvestigationsPath || articlePath === moscowTimesPath ||
     articlePath === independentPoliticsPath || articlePath === bbcUkPath || articlePath === investingStockPath || articlePath === wzzmArticlePath;
   if ((articlePath === elPasoMattersPath || strictItems) &&
       !/<\/channel\s*>\s*<\/rss\s*>\s*$/i.test(markup)) return images;
