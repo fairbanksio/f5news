@@ -264,6 +264,31 @@ test("AP News stops without article requests when feeds miss or requests are res
   }
 });
 
+test("SCMP China matches the full story path and skips article requests on misses", async () => {
+  const story = "https://www.scmp.com/news/china/diplomacy/article/1234567/example-story";
+  const cover = media(scmpImage.replace("&", "&amp;"), 4095);
+  const duplicate = story + "-update";
+  const requests = [];
+  let remaining = 2;
+  const options = {
+    ...scheduled,
+    takePublisherRequest: () => remaining > 0 && Boolean(remaining--),
+    fetchImpl: async url => {
+      requests.push(url);
+      return xml(item(story, cover) + item(duplicate, cover) + item(duplicate, ""),
+        "http://www.rssboard.org/media-rss");
+    },
+    fetchArticleImageImpl: async url => { requests.push(url); return ""; },
+  };
+  const resolve = url => imageSource({ sub: "worldnews", url }, options);
+  assert.equal(await resolve(story + "?module=top_story&pgtype=homepage"), scmpImage);
+  assert.equal(await resolve(story), scmpImage);
+  assert.equal(await resolve(story + "-other"), "");
+  assert.equal(await resolve(duplicate), "");
+  assert.deepEqual(requests, ["https://www.scmp.com/rss/4/feed/"]);
+  assert.equal(remaining, 1);
+});
+
 test("SCMP World uses the final RSS endpoint and keeps its transformed publisher image", async () => {
   let remaining = 1;
   const requests = [];
