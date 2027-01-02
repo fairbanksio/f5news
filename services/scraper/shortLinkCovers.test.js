@@ -10,6 +10,8 @@ for (const { name, article, handle, shortHost, did, sub } of [
     handle: "usatoday.com", shortHost: "bit.ly", did: "did:plc:2h5oj7dfciesiknuazc3s3mo", sub: "politics" },
   { name: "Miami Herald", article: "https://www.miamiherald.com/news/nation-world/world/americas/cuba/article123456789.html",
     handle: "miamiherald.com", shortHost: "bit.ly", did: "did:plc:7blh5fitc6pgieykmlugwtxo", sub: "politics" },
+  { name: "Sacramento Bee", article: "https://www.sacbee.com/news/politics-government/capitol-alert/article123456789.html",
+    handle: "sacbee.com", shortHost: "bit.ly", did: "did:plc:ljuh3omrnp3oep7ibvgdrvli", sub: "politics" },
   { name: "Financial Times", article: "https://www.ft.com/content/12345678-abcd-1234-abcd-123456789abc",
     handle: "financialtimes.com", shortHost: "ft.trib.al", did: "did:plc:5u54z2qgkq43dh2nzwzdbbhb", sub: "politics" },
   { name: "Bloomberg", article: "https://www.bloomberg.com/news/articles/2026-12-22/example-officials-review-council-funding",
@@ -19,7 +21,7 @@ for (const { name, article, handle, shortHost, did, sub } of [
   { name: "Reuters", article: "https://www.reuters.com/legal/government/example-officials-review-council-funding-2026-12-18/",
     handle: "reuters.com", shortHost: "reut.rs", did: "did:plc:jbvnehrrdqoulco4rf5gxg5r", sub: "news" },
 ]) {
-  const exactTitle = name === "Center for American Progress";
+  const exactTitle = name === "Center for American Progress" || name === "Sacramento Bee";
   const testsSharedRules = name === "USA Today";
   const social = `https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${handle}&limit=50&filter=posts_no_replies`;
   const short = `https://${shortHost}/Fixture1`;
